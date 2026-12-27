@@ -272,9 +272,14 @@ def expand_households():
     weights = weights[geography_cols + [household_id_col, "integer_weight"]]
 
     # - expand weights table by integer_weight, so there is one row per desired hh
-    weight_cols = weights.columns.values
-    weights_np = np.repeat(weights.values, weights.integer_weight.values, axis=0)
-    expanded_weights = pd.DataFrame(data=weights_np, columns=weight_cols)
+    if enforce and weights.values.dtype.kind == "f":
+        # Mixed numeric columns would round large integer IDs through float64.
+        positions = np.repeat(np.arange(len(weights)), weights.integer_weight.values)
+        expanded_weights = weights.iloc[positions].reset_index(drop=True)
+    else:
+        weight_cols = weights.columns.values
+        weights_np = np.repeat(weights.values, weights.integer_weight.values, axis=0)
+        expanded_weights = pd.DataFrame(data=weights_np, columns=weight_cols)
 
     if config.setting("GROUP_BY_INCIDENCE_SIGNATURE"):
 

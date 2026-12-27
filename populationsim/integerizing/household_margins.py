@@ -237,17 +237,33 @@ def check_assignments(weights, geography, assignments):
         raise ValueError(f"{geography}: household assignment disagrees with crosswalk")
 
 
-def merge_stage(models, geography):
-    """Only check ordinary allocations when this step produces or expands them."""
+def _model_args(model):
     from populationsim.core import pipeline
 
+    name, _, raw = model.lstrip(pipeline.NO_CHECKPOINT_PREFIX).partition(".")
+    args = dict(pipeline.split_arg(a, "=", default=True) for a in raw.split(";") if a)
+    return name, args
+
+
+def redraws_parent(models, parent, seed):
+    """A partitioned table is not necessarily a fresh draw."""
+    for model in models:
+        name, args = _model_args(model)
+        if parent == seed and name == "integerize_final_seed_weights":
+            return True
+        if name == "sub_balancing" and args.get("geography") == parent:
+            return True
+    return False
+
+
+def merge_stage(models, geography):
+    """Only check ordinary allocations when this step produces or expands them."""
     for model in reversed(models):
-        name, _, raw = model.lstrip(pipeline.NO_CHECKPOINT_PREFIX).partition(".")
+        name, args = _model_args(model)
         if name in ("repop_setup_data_structures", "repop_balancing"):
             return None
         if name not in ("expand_households", "sub_balancing"):
             continue
-        args = dict(pipeline.split_arg(a, "=", default=True) for a in raw.split(";") if a)
         if name == "expand_households":
             return None if args.get("append") or args.get("replace") else "expanded"
         if args.get("geography") == geography:
@@ -260,7 +276,8 @@ def check_expanded(expanded, geography, targets):
     if expanded is None or expanded[geography].isna().any():
         raise ValueError(f"{geography}: missing expanded households or cell IDs")
     counts = expanded.groupby(geography, observed=True).size()
-    if not counts.subtract(targets, fill_value=0).eq(0).all():
+    # Pandas can align mixed numeric indexes through float64, losing ID bits.
+    if counts.to_dict() != targets[targets > 0].to_dict():
         raise ValueError(f"{geography}: expanded household counts differ from the controls")
 
 
@@ -280,15 +297,19 @@ def margin_tables(omnibus, produced, geography, existing=()):
     return names
 
 
-def parent_for_merge(original, parts, geography):
+def parent_for_merge(original, parts, geography, *, preserve_by=None):
     """Use current draws, checking their coverage against the unsliced totals."""
     available = original is not None and "integer_weight" in original
+    if preserve_by is not None and not available:
+        raise ValueError(f"{geography}: missing original parent donor weights")
     if not parts and available:
         return original
     if not parts or any("integer_weight" not in part for part in parts):
         raise ValueError("Missing integer parent donor weights at coalescing")
     current = pd.concat(parts, sort=False)
-    if available:
+    if preserve_by is not None:
+        check_parent_rows(current, original, geography, preserve_by)
+    elif available:
         totals = original.groupby(original[geography], observed=True)["integer_weight"].sum()
         check_coalesced(current, geography, totals)
     return current
@@ -308,7 +329,7 @@ def check_parent_rows(weights, parent, geography, household_id):
         positive = positive.reset_index(drop=True)
         return positive.groupby(keys, observed=True)["integer_weight"].sum()
 
-    if not totals(weights).subtract(totals(parent), fill_value=0).eq(0).all():
+    if totals(weights).to_dict() != totals(parent).to_dict():
         raise ValueError(f"{geography}: weights differ from parent donor totals")
 
 
@@ -319,12 +340,8 @@ def check_coalesced(weights, geography, targets):
     if weights[geography].isna().any() or not targets.index.is_unique:
         raise ValueError(f"{geography}: invalid IDs in coalesced weights or targets")
     actual = weights.groupby(geography, observed=True)["integer_weight"].sum()
-    delta = actual.subtract(targets, fill_value=0)
-    if not delta.eq(0).all():
-        raise ValueError(
-            f"{geography}: coalesced counts differ from the unsliced controls "
-            f"in {int(delta.ne(0).sum())} cells"
-        )
+    if actual[actual > 0].to_dict() != targets[targets > 0].to_dict():
+        raise ValueError(f"{geography}: coalesced counts differ from the unsliced controls")
 
 
 def check_cell_coverage(crosswalk, geography, targets):

@@ -700,3 +700,55 @@ def test_parallel_expansion_cannot_drop_or_duplicate_a_worker(cells):
     household_margins.check_expanded(pd.DataFrame({"Z": [1, 2]}), "Z", targets)
     with pytest.raises(ValueError, match="expanded"):
         household_margins.check_expanded(pd.DataFrame({"Z": cells}), "Z", targets)
+
+
+@pytest.mark.parametrize(
+    "models,seed,redrawn",
+    [
+        (["expand_households"], "P", False),
+        (["sub_balancing.geography=Z"], "P", False),
+        (["integerize_final_seed_weights", "sub_balancing.geography=Z"], "P", True),
+        (["integerize_final_seed_weights", "sub_balancing.geography=Z"], "S", False),
+        (["sub_balancing.geography=P", "sub_balancing.geography=Z"], "S", True),
+    ],
+)
+def test_parent_draw_must_belong_to_current_step(models, seed, redrawn):
+    from populationsim.integerizing import household_margins as margins
+
+    original = pd.DataFrame({"P": 10, "hh_id": [3, 5], "integer_weight": [1, 1]})
+    current = original.assign(integer_weight=[2, 0])
+    assert margins.redraws_parent(models, "P", seed) is redrawn
+    if redrawn:
+        result = margins.parent_for_merge(original, [current], "P")
+        pd.testing.assert_frame_equal(result, current)
+    else:
+        with pytest.raises(ValueError, match="parent donor"):
+            margins.parent_for_merge(original, [current], "P", preserve_by="hh_id")
+
+
+def test_exact_large_cell_ids_survive_mixed_numeric_expansion(monkeypatch, settings):
+    from importlib import import_module
+    from types import SimpleNamespace
+    from populationsim.integerizing import household_margins as margins
+
+    expand = import_module("populationsim.steps.expand_households")
+    settings.update(
+        geographies=["R", "P", "Z"], household_id_col="hh_id", seed_geography="P",
+        total_hh_control="num_hh", GROUP_BY_INCIDENCE_SIGNATURE=False,
+    )
+    key = 10**16 + 1
+    weights = pd.DataFrame({"P": [1.0], "hh_id": 3, "Z": key, "integer_weight": 1})
+    targets = pd.DataFrame({"num_hh": [1]}, index=[key])
+    walk = weights[["P", "Z"]].assign(R=1)
+    output = {}
+    tables = {"geo_cross_walk": SimpleNamespace(to_frame=lambda: walk)}
+    monkeypatch.setattr(expand.inject, "get_table", tables.get)
+    monkeypatch.setattr(expand.inject, "get_step_arg", lambda key, default=None: default)
+    monkeypatch.setattr(expand.inject, "add_table", lambda k, df, **kw: output.update({k: df}))
+    monkeypatch.setattr(expand, "get_weight_table", lambda g, sparse=False: weights)
+    monkeypatch.setattr(expand, "get_control_table", lambda g: targets)
+    expand.expand_households()
+    actual = output["expanded_household_ids"]
+    assert int(actual.Z.iloc[0]) == key
+    with pytest.raises(ValueError, match="expanded"):
+        margins.check_expanded(actual.assign(Z=float(key)), "Z", targets.num_hh)

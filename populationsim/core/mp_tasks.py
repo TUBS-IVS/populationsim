@@ -720,8 +720,14 @@ def coalesce_pipelines(sub_proc_names, slice_info, models=None):
                 config.setting("geographies"), targets
             )
             household_id = config.setting("household_id_col")
+            redraw = models is None or household_margins.redraws_parent(
+                models, parent, config.setting("seed_geography")
+            )
             parent_weights = household_margins.parent_for_merge(
-                get_weight_table(parent), omnibus_tables.get(weight_table_name(parent)), parent
+                get_weight_table(parent),
+                omnibus_tables.get(weight_table_name(parent)),
+                parent,
+                preserve_by=None if redraw else household_id,
             )
 
     # - add mirrored tables to pipeline
