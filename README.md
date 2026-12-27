@@ -130,6 +130,13 @@ The initial controlled solver retains its usual sequential fallback. The same ma
 checks apply to that result. Unequal totals, ambiguous cell assignments, invalid inputs,
 repair solver errors and insufficient allowed capacity stop the run.
 
+When enabling the option on an existing run, resume **before the last
+`sub_balancing` step** or start a fresh run. Rebuild setup as well if the inputs
+or geography assignments changed. Restarting at ordinary unsliced expansion checks
+stored counts but cannot repair them or reconstruct the initial support.
+Resuming after expansion skips these checks. The option applies to the last
+sub-geography allocation, outside any later repopulation append or replace steps.
+
 Each donor represents one parent weight row. With `GROUP_BY_INCIDENCE_SIGNATURE: true`,
 that row represents a group of households. The later `expand_households` step draws
 individual household IDs within each group. A change in draw order can change how often

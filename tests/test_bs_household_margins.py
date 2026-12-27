@@ -364,8 +364,13 @@ def test_unknown_or_blocked_support_is_never_assumed(
 
 
 def test_cost_overflow_on_reopening():
-    with pytest.raises(ValueError, match="cost overflow"):
-        allocate_households([[0]], [10**7], [10**7], [[True]])
+    with pytest.raises(ValueError, match="cost overflow.*shortfall=unknown.*requested=3000001"):
+        allocate_households(
+            [[3000000.0, 0.0], [0.0, 1.0]],
+            [2999999, 2],
+            [3000000, 1],
+            [[True, True], [True, True]],
+        )
 
 
 def test_zero_supply():
@@ -622,3 +627,30 @@ def test_zeroed_donor_is_checked_before_reopening(monkeypatch, settings):
     problem["sub_controls_df"].drop(columns="person", inplace=True)
     with pytest.raises(ValueError, match="incidence.*non-finite"):
         step.balance_and_integerize(**problem)
+
+
+@pytest.mark.parametrize("stale", ["cells", "donors"])
+def test_resume_at_expansion_rejects_stale_weights(settings, monkeypatch, stale):
+    from importlib import import_module
+
+    expand = import_module("populationsim.steps.expand_households")
+    settings.update(
+        geographies=["R", "P", "Z"],
+        household_id_col="hh_id",
+        seed_geography="P",
+        total_hh_control="num_hh",
+        GROUP_BY_INCIDENCE_SIGNATURE=False,
+    )
+    parent = pd.DataFrame({"P": 1, "hh_id": [3, 5], "integer_weight": [3, 1]})
+    children = parent.assign(
+        Z=[1, 2], integer_weight=[2, 2] if stale == "cells" else [1, 3]
+    )
+    totals = pd.DataFrame({"num_hh": [1, 3]}, index=[1, 2])
+    monkeypatch.setattr(expand.inject, "get_step_arg", lambda key, default=None: default)
+    monkeypatch.setattr(expand.inject, "add_table", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        expand, "get_weight_table", lambda g, sparse=False: parent if g == "P" else children
+    )
+    monkeypatch.setattr(expand, "get_control_table", lambda g: totals, raising=False)
+    with pytest.raises(ValueError, match="unsliced controls" if stale == "cells" else "parent donor"):
+        expand.expand_households()

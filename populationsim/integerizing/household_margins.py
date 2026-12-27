@@ -71,7 +71,9 @@ def _transport(weights, floors, cells, donors, edges, supply, path):
     max_cost = COST_SCALE + penalty
     # Bound both the objective and OR-Tools' internal node-scaled costs.
     if max_cost * max(supply, sink + 2) > np.iinfo(np.int64).max:
-        raise ValueError(f"Household flow cost overflow: shortfall={supply}")
+        raise ValueError(
+            f"Household flow cost overflow: shortfall=unknown (requested={supply})"
+        )
 
     z, h = np.nonzero(edges)
     if not z.size:
@@ -95,7 +97,9 @@ def _transport(weights, floors, cells, donors, edges, supply, path):
     segment, edge = np.nonzero(capacities)
     z, h = z[edge], h[edge]
     if sink + edge.size > np.iinfo(np.int32).max:
-        raise ValueError(f"Household flow network exceeds int32: shortfall={supply}")
+        raise ValueError(
+            f"Household flow network exceeds int32: shortfall=unknown (requested={supply})"
+        )
     donor_nodes = np.arange(1, donors.size + 1, dtype=np.int32)
     cell_nodes = np.arange(donors.size + 1, sink, dtype=np.int32)
     tails = np.concatenate(
