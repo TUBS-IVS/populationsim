@@ -60,7 +60,7 @@ place is counted in the path record (`row_shortfall`, `zone_shortfall`, `hh_unre
 | Setting | Default | Meaning |
 |---|---|---|
 | `INTEGERIZER_ROUNDING` | `round` | `round` (upstream) or `controlled`; `controlled` needs the OR-Tools integerizer (`USE_CVXPY: false`) and the simultaneous integerizer (`USE_SIMUL_INTEGERIZER: true`, `NO_INTEGERIZATION_EVER: false`); a run that cannot use it is refused instead of rounding as upstream |
-| `INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS` | `false` | Preserve both cell counts and donor multiplicities on the last sub-geography. Requires `controlled` and `SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS: false`. |
+| `INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS` | `false` | Preserve cell counts and the multiplicity of each parent weight row on the last sub-geography. Requires `controlled` and `SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS: false`. |
 | `INTEGERIZER_CONTROLLED_METHOD` | `search` | `search` or `lp` |
 | `INTEGERIZER_SEARCH_MAX_SWEEPS` | `200` | `search`: sweeps over all zone pairs at most (integer, 1 to 1,000,000) |
 | `INTEGERIZER_SEARCH_SHORTLIST` | `24` | `search`: swap candidates priced per zone and zone pair (integer, 1 to 100,000) |
@@ -121,12 +121,18 @@ assembly and the LP solves with the repair (`lp`).
 ### Exact household counts on the last level
 
 With `INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS: true`, each cell must receive its household
-target and each donor must occur exactly as often as its integer parent weight. An excess of
+target and each parent row must occur exactly as often as its integer weight. An excess of
 whole units in either direction goes directly to a simultaneous min-cost flow. Otherwise
 the usual controlled result is kept if both margins match and every placement uses an
 initially allowed, still positive weight. A failed check starts the flow from the original
 balanced weights. The flow result goes straight to the usual dense or sparse output.
 Unequal totals, invalid inputs, solver errors and insufficient allowed capacity stop the run.
+
+Each donor represents one parent weight row. With `GROUP_BY_INCIDENCE_SIGNATURE: true`,
+that row represents a group of households. The later `expand_households` step draws
+individual household IDs within each group. A change in draw order can change how often
+each household is selected, even when `donor_diff` is zero. Check individual household
+IDs and their multiplicities separately after expansion.
 
 To solve one area independently, put cells in rows and donors in columns, with the same
 ID order on each corresponding axis. The pipeline sorts by ID for the flow and restores
@@ -155,8 +161,9 @@ last-level parent. Join it to the outcome in `integerizer_paths.csv` by `geograp
 `trace_label`. A direct flow has a `simultaneous` outcome and no search or LP call.
 `trigger` is `valid`, `floor_excess`, `mismatch` or `empty`. The `path` is `unchanged`,
 one of the three flow stages or `empty`. The two `*_floor_excess` fields sum positive
-excesses before rounding. `cell_diff` and `donor_diff` sum absolute differences after
-the check. `withdrawn_units` counts reductions below the original floors and
+excesses before rounding. `cell_diff` sums absolute differences from the cell targets.
+`donor_diff` sums absolute differences from the integer weights of the parent rows
+before expansion. `withdrawn_units` counts reductions below the original floors and
 `reopened_units` counts placements on balanced zeros. `zones` excludes zero-target cells
 and `elapsed_s` measures integerization and checking in seconds.
 

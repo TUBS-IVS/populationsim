@@ -9,7 +9,10 @@ import pytest
 from populationsim.balancing import simul_balancer
 from populationsim.core import config
 from populationsim.integerizing import bs_options, controlled_search, path_record
-from populationsim.integerizing.household_margins import allocate_households
+from populationsim.integerizing.household_margins import (
+    allocate_households,
+    integerize_with_margins,
+)
 from populationsim.steps import sub_balancing as step
 from tests.settings_isolation import patch_settings
 
@@ -202,6 +205,26 @@ def test_donor_order_and_cell_labels(monkeypatch, settings, tmp_path):
     assert result.balanced_weight.tolist() == [2, 1, 0, 0]
     assert result.groupby("hh_id").integer_weight.sum().to_dict() == {30: 2, 10: 1}
     assert _report(tmp_path).reopened_units == 2
+
+
+def test_repair_rejects_reordered_cell_targets(settings, tmp_path):
+    problem = _problem(donors=(2, 1), cells=(1, 2))
+    parent = problem["parent_weights"]
+    zones = pd.Series(["Z_8", "Z_4"], index=[8, 4])
+    weights = pd.DataFrame({"Z_8": [2.0, 1.0], "Z_4": 0.0}, index=parent.index)
+    with pytest.raises(ValueError, match="cell target.*order"):
+        integerize_with_margins(
+            step.do_simul_integerizing,
+            parent,
+            pd.DataFrame(True, index=parent.index, columns=zones.values),
+            trace_label="P_42",
+            sub_geography="Z",
+            sub_control_zones=zones,
+            sub_controls_df=problem["sub_controls_df"].iloc[::-1],
+            total_hh_control_col="hh",
+            sub_weights=weights,
+        )
+    assert not (tmp_path / "household_margins.csv").exists()
 
 
 @pytest.mark.parametrize("key", ["parent_weights", "incidence_df", "sub_controls_df"])

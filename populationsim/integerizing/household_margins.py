@@ -234,6 +234,10 @@ def integerize_with_margins(integerizer, parent_weights, initial_support, **kwar
     zones = kwargs["sub_control_zones"]
     ids = parent_weights.index
     targets = kwargs["sub_controls_df"][kwargs["total_hh_control_col"]]
+    if not targets.index.equals(zones.index):
+        raise ValueError(
+            "The cell target IDs must match the zone IDs in the same order"
+        )
     cells, donors, _ = _margins(targets, parent_weights)
     shape = (len(ids), len(zones))
     if not isinstance(initial_support, pd.DataFrame) or initial_support.shape != shape:
