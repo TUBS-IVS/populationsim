@@ -35,5 +35,43 @@ jobs:
     - name: Lint with ruff
       uses: astral-sh/ruff-action@v3
 
+    - name: Trace the grouped example on this runner
+      run: |
+        grep -m1 'model name' /proc/cpuinfo
+        for variant in default backstop_off numpy_reference blas_reference; do
+          export VARIANT="$variant"
+          (
+            case "$variant" in
+              numpy_reference) export NPY_DISABLE_CPU_FEATURES=AVX512F,AVX512_SKX,AVX512_CLX,AVX512_CNL,AVX512_ICL ;;
+              blas_reference) export OPENBLAS_CORETYPE=NEHALEM ;;
+            esac
+            uv run python - <<'PY'
+        import hashlib, os, tempfile
+        from pathlib import Path
+        import pandas as pd
+        import numpy as np
+        from tests.bs_differential import run_example, REPO_ROOT
+        variant = os.environ["VARIANT"]
+        print("probe", variant, [k for k, v in np.core._multiarray_umath.__cpu_features__.items() if v and k.startswith("AVX")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_example(REPO_ROOT, root, {"INTEGERIZE_WITH_BACKSTOPPED_CONTROLS": variant != "backstop_off"})
+            with pd.HDFStore(root / "pipeline.h5", "r") as store:
+                last = store["checkpoints"].iloc[-1]
+                for key in ["PUMA_weights", "TRACT_weights", "TAZ_weights"]:
+                    df = store[key + "/" + last[key]]
+                    h = lambda k: hashlib.sha256(df[k].to_numpy().tobytes()).hexdigest()[:12]
+                    print("weights", variant, key, h("balanced_weight"), h("integer_weight"))
+                    if key == "TRACT_weights":
+                        d = df.loc[df.TRACT == 21]
+                        print("sample", variant, list(zip(d.hh_id, d.balanced_weight, d.integer_weight)))
+                ids = store["expanded_household_ids/" + last.expanded_household_ids]
+                ref = pd.read_parquet("tests/expected/expanded.parquet")
+                diff = ids.value_counts().subtract(ref.value_counts(), fill_value=0)
+                print("assignment", variant, ids.equals(ref), diff[diff.ne(0)].to_dict())
+        PY
+          )
+        done
+
     - name: Run tests
       run: uv run pytest
