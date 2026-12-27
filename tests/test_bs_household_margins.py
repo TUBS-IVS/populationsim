@@ -541,7 +541,7 @@ def test_duplicate_cell_before_zero_target_filter(settings, monkeypatch):
 
 
 @pytest.mark.parametrize("positive", [False, True])
-@pytest.mark.parametrize("defect", ["missing_parent", "filtered_crosswalk"])
+@pytest.mark.parametrize("defect", ["missing_parent", "filtered_crosswalk", "swapped"])
 def test_resumed_step_checks_source_and_parent_coverage(monkeypatch, settings, positive, defect):
     from tests.test_bs_positive_weight_rows import (
         Table,
@@ -554,6 +554,9 @@ def test_resumed_step_checks_source_and_parent_coverage(monkeypatch, settings, p
     if defect == "missing_parent":
         problem[3]["TRACT"].drop(11, inplace=True)
         error = "missing from crosswalk"
+    elif defect == "swapped":
+        raw.loc[raw.TAZ.isin([1, 3]), "TRACT"] = [11, 10]
+        error = "assignment.*crosswalk"
     else:
         raw = pd.concat([raw, raw.iloc[:1].assign(TRACT=99)])
         error = "multiple parents"

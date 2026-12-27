@@ -281,7 +281,7 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
     )
     if check_complete:
         targets = sub_controls_df[total_hh_control_col]
-        household_margins.check_original_tables(geographies, targets)
+        assignments = household_margins.check_original_tables(geographies, targets)
         # Match the parent intersection used by the balancing loop below.
         covered = crosswalk_df[parent_geography].isin(parent_controls_df.index)
         household_margins.check_cell_coverage(
@@ -430,6 +430,8 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
         household_margins.check_parent_rows(
             integer_weights_df, weights_df, parent_geography, settings["household_id_col"]
         )
+        if assignments is not None:
+            household_margins.check_assignments(integer_weights_df, geography, assignments)
 
     logger.info(f"adding table {weight_table_name(geography)}")
     inject.add_table(weight_table_name(geography), integer_weights_df)

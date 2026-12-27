@@ -137,6 +137,11 @@ stored counts but cannot repair them or reconstruct the initial support.
 Resuming after expansion skips these checks. The option applies to the last
 sub-geography allocation, outside any later repopulation append or replace steps.
 
+The example merges both weight tables before ordinary expansion. If you also
+run `expand_households` inside a sliced step with `slice.except: true`, include
+`expanded_household_ids` in `slice.coalesce`. Otherwise the pipeline mirrors
+only the first worker's expanded IDs, even if both weight tables are complete.
+
 Each donor represents one parent weight row. With `GROUP_BY_INCIDENCE_SIGNATURE: true`,
 that row represents a group of households. The later `expand_households` step draws
 individual household IDs within each group. A change in draw order can change how often
