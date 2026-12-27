@@ -231,6 +231,7 @@ def expand_households():
     Creates pipeline table expanded_household_ids
     """
 
+    enforce = bs_options.enforce_household_margins()
     if config.setting("NO_INTEGERIZATION_EVER", False):
         logger.warning("skipping expand_households: NO_INTEGERIZATION_EVER")
         inject.add_table("expanded_household_ids", pd.DataFrame())
@@ -253,7 +254,7 @@ def expand_households():
     if (
         low_geography != seed_geography
         and not (append or replace)
-        and bs_options.enforce_household_margins()
+        and enforce
         and not (
             inject.get_injectable("is_sub_task", False)
             and inject.get_injectable("num_processes", 1) > 1
@@ -261,11 +262,12 @@ def expand_households():
     ):
         parent = geographies[-2]
         targets = get_control_table(low_geography)[config.setting("total_hh_control")]
-        household_margins.check_original_tables(geographies, targets)
+        assignments = household_margins.check_original_tables(geographies, targets)
         household_margins.check_coalesced(weights, low_geography, targets)
         household_margins.check_parent_rows(
             weights, get_weight_table(parent), parent, household_id_col
         )
+        household_margins.check_assignments(weights, low_geography, assignments)
 
     weights = weights[geography_cols + [household_id_col, "integer_weight"]]
 

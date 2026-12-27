@@ -599,6 +599,7 @@ def test_mirrored_resume_still_checks_both_tables():
 
     names = {"Z_weights", "Z_weights_sparse"}
     assert household_margins.margin_tables(set(), names, "Z", names) == names
+    assert household_margins.margin_tables({"Z_weights_sparse"}, names, "Z", names) == names
     with pytest.raises(ValueError, match="coalesce"):
         household_margins.margin_tables(set(), names, "Z", set())
 
@@ -629,7 +630,7 @@ def test_zeroed_donor_is_checked_before_reopening(monkeypatch, settings):
         step.balance_and_integerize(**problem)
 
 
-@pytest.mark.parametrize("stale", ["cells", "donors"])
+@pytest.mark.parametrize("stale", ["cells", "donors", "geography", "disabled"])
 def test_resume_at_expansion_rejects_stale_weights(settings, monkeypatch, stale):
     from importlib import import_module
 
@@ -651,6 +652,20 @@ def test_resume_at_expansion_rejects_stale_weights(settings, monkeypatch, stale)
     monkeypatch.setattr(
         expand, "get_weight_table", lambda g, sparse=False: parent if g == "P" else children
     )
-    monkeypatch.setattr(expand, "get_control_table", lambda g: totals, raising=False)
-    with pytest.raises(ValueError, match="unsliced controls" if stale == "cells" else "parent donor"):
+    monkeypatch.setattr(expand, "get_control_table", lambda g: totals)
+    error = "unsliced controls" if stale == "cells" else "parent donor"
+    if stale == "disabled":
+        settings["NO_INTEGERIZATION_EVER"] = True
+        error = "NO_INTEGERIZATION_EVER"
+    if stale == "geography":
+        from types import SimpleNamespace
+
+        walk = pd.DataFrame({"R": 1, "P": [10, 20], "Z": [1, 2]})
+        tables = {"geo_cross_walk": SimpleNamespace(to_frame=lambda: walk)}
+        monkeypatch.setattr(expand.inject, "get_table", tables.get)
+        parent = parent.assign(P=[10, 20], integer_weight=2)
+        children = pd.concat([parent.assign(Z=z, integer_weight=1) for z in [1, 2]])
+        totals["num_hh"] = 2
+        error = "assignment.*crosswalk"
+    with pytest.raises(ValueError, match=error):
         expand.expand_households()

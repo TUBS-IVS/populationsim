@@ -197,9 +197,12 @@ def check_original_tables(geographies, targets):
     ids = targets.index if data is None else pd.Index(data[lowest])
     check_cell_ids(ids, lowest)
     raw = inject.get_table("geo_cross_walk", None)
+    if raw is None:
+        raw = inject.get_table("crosswalk", None)
     if raw is not None:
         walk = raw.to_frame()
-        check_hierarchy(walk.loc[walk[lowest].isin(ids)], geographies, data)
+        return check_hierarchy(walk.loc[walk[lowest].isin(ids)], geographies, data)
+    return None
 
 
 def check_hierarchy(crosswalk, geographies, controls=None):
@@ -210,15 +213,28 @@ def check_hierarchy(crosswalk, geographies, controls=None):
     if paths[geographies[-1]].duplicated().any():
         raise ValueError(f"{geographies[-1]}: a cell belongs to multiple parents")
 
+    lowest = geographies[-1]
+    assignments = paths.set_index(lowest)
     # Aggregation uses the parent columns of the controls when present.
     if controls is not None:
-        lowest = geographies[-1]
-        assignments = paths.set_index(lowest)
         for parent in geographies[:-1]:
             if parent in controls:
                 assigned = controls[lowest].map(assignments[parent])
                 if (assigned.notna() & ~assigned.eq(controls[parent]).fillna(False)).any():
                     raise ValueError(f"{parent}: control data disagree with crosswalk")
+    return assignments
+
+
+def check_assignments(weights, geography, assignments):
+    """Matching totals do not rule out households swapped across parent areas."""
+    if assignments is None:
+        raise ValueError(f"{geography}: no crosswalk for household assignments")
+    columns = assignments.columns.intersection(weights.columns)
+    observed = weights.loc[weights["integer_weight"] > 0, [geography, *columns]]
+    paths = observed.drop_duplicates().reset_index(drop=True)
+    expected = assignments.reindex(paths[geography])[columns].reset_index(drop=True)
+    if not expected.eq(paths[columns]).fillna(False).all().all():
+        raise ValueError(f"{geography}: household assignment disagrees with crosswalk")
 
 
 def margin_tables(omnibus, produced, geography, existing=()):
@@ -230,7 +246,7 @@ def margin_tables(omnibus, produced, geography, existing=()):
         return set()
     # A later step may mirror intact tables. Validate these too, since an
     # incorrectly configured resume can mirror just the first worker.
-    if names.issubset(existing) and names.issubset(produced) and names.isdisjoint(omnibus):
+    if names.issubset(existing) and names.issubset(produced):
         return names
     if not names.issubset(omnibus):
         raise ValueError(f"{geography}: coalesce both household weight tables")

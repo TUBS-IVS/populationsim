@@ -710,7 +710,9 @@ def coalesce_pipelines(sub_proc_names, slice_info):
         )
         if margin_tables:
             targets = get_control_table(lowest)[config.setting("total_hh_control")]
-            household_margins.check_original_tables(config.setting("geographies"), targets)
+            assignments = household_margins.check_original_tables(
+                config.setting("geographies"), targets
+            )
             household_id = config.setting("household_id_col")
             parent_weights = household_margins.parent_for_merge(
                 get_weight_table(parent), omnibus_tables.get(weight_table_name(parent)), parent
@@ -734,6 +736,7 @@ def coalesce_pipelines(sub_proc_names, slice_info):
         df = coalesced_tables.get(table_name, mirrored_tables.get(table_name))
         household_margins.check_coalesced(df, lowest, targets)
         household_margins.check_parent_rows(df, parent_weights, parent, household_id)
+        household_margins.check_assignments(df, lowest, assignments)
 
     # fork: one rate line per coalesced positive-row weight table (no-op unless
     # STORE_POSITIVE_WEIGHT_ROWS_ONLY); after the loop, so the crosswalk it reads is
