@@ -177,6 +177,30 @@ def allocate_households(
     )
 
 
+def check_hierarchy(crosswalk, geographies):
+    """Reject ambiguous paths before aggregation can discard one of the parents."""
+    paths = crosswalk[list(geographies)].drop_duplicates()
+    if paths.isna().any().any():
+        raise ValueError(f"{geographies[-1]}: missing ID in household crosswalk")
+    if paths[geographies[-1]].duplicated().any():
+        raise ValueError(f"{geographies[-1]}: a cell belongs to multiple parents")
+
+
+def check_coalesced(weights, geography, targets):
+    """Check all workers against the pre-split controls, even on resume."""
+    _counts(targets, "cell_totals")
+    _counts(weights["integer_weight"], "integer_weight")
+    if weights[geography].isna().any() or not targets.index.is_unique:
+        raise ValueError(f"{geography}: invalid IDs in coalesced weights or targets")
+    actual = weights.groupby(geography, observed=True)["integer_weight"].sum()
+    delta = actual.subtract(targets, fill_value=0)
+    if not delta.eq(0).all():
+        raise ValueError(
+            f"{geography}: coalesced counts differ from the unsliced controls "
+            f"in {int(delta.ne(0).sum())} cells"
+        )
+
+
 def check_cell_coverage(crosswalk, geography, targets):
     """Check all requested cells before splitting the crosswalk into parent areas."""
     if targets.index.hasnans or not targets.index.is_unique:

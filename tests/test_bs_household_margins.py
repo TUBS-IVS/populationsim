@@ -432,3 +432,49 @@ def test_overfull_does_not_skip_control_validation(monkeypatch, settings):
     problem["control_spec"].loc[1, "importance"] = np.nan
     with pytest.raises(ValueError, match="importance.*NaN"):
         step.balance_and_integerize(**problem)
+
+
+def test_ambiguous_raw_crosswalk_before_parent_filter(settings, monkeypatch):
+    from importlib import import_module
+    from types import SimpleNamespace
+
+    setup = import_module("populationsim.steps.setup_data_structures")
+    settings["geographies"] = ["REGION", "PUMA", "TAZ"]
+    raw = pd.DataFrame({"REGION": [1, 1], "PUMA": [10, 11], "TAZ": [1, 1]})
+    monkeypatch.setattr(
+        setup.inject, "get_table", lambda name: SimpleNamespace(to_frame=lambda: raw)
+    )
+    monkeypatch.setattr(setup, "get_control_data_table", lambda g: raw.iloc[:1])
+    with pytest.raises(ValueError, match="multiple parents"):
+        setup.build_crosswalk_table()
+
+
+@pytest.mark.parametrize("sparse", [True, False])
+def test_coalesced_result_checked_against_unsliced_checkpoint(sparse):
+    from populationsim.integerizing import household_margins
+
+    controls = pd.Series([1, 1, 1], index=[1, 2, 3])
+    weights = pd.DataFrame({"TAZ": [1, 2, 3], "integer_weight": [1, 1, 0]})
+    if sparse:
+        weights = weights.iloc[:2]
+    with pytest.raises(ValueError, match="coalesced"):
+        household_margins.check_coalesced(weights, "TAZ", controls)
+    household_margins.check_coalesced(weights, "TAZ", pd.Series([1, 1, 0], index=[1, 2, 3]))
+
+
+def test_two_workers_meet_all_published_cell_controls(tmp_path):
+    from tests.test_bs_positive_weight_rows import REPO_ROOT, _run_mp_example
+
+    ids, _ = _run_mp_example(
+        tmp_path,
+        "margins",
+        True,
+        INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS=True,
+        INTEGERIZER_ROUNDING="controlled",
+        SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS=False,
+    )
+    path = REPO_ROOT / "examples" / "example_test" / "data" / "taz_controls.csv"
+    targets = pd.read_csv(path, index_col="TAZ").HHBASE
+    pd.testing.assert_series_equal(
+        ids.groupby("TAZ").size(), targets.sort_index(), check_names=False
+    )

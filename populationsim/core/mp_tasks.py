@@ -693,6 +693,20 @@ def coalesce_pipelines(sub_proc_names, slice_info):
     # open pipeline, preserving existing checkpoints (so resume_after will work for prior steps)
     pipeline.open_pipeline("_")
 
+    # Keep the original table before worker slices can replace it. A resumed
+    # run may have skipped setup with different integerizer settings.
+    from populationsim.core.helper import get_control_table, weight_table_name
+    from populationsim.integerizing import bs_options, household_margins
+
+    margin_tables = set()
+    if bs_options.enforce_household_margins():
+        lowest = config.setting("geographies")[-1]
+        margin_tables = set(omnibus_tables).intersection(
+            {weight_table_name(lowest), weight_table_name(lowest, sparse=True)}
+        )
+        if margin_tables:
+            targets = get_control_table(lowest)[config.setting("total_hh_control")]
+
     # - add mirrored tables to pipeline
     for table_name in mirrored_tables:
         df = mirrored_tables[table_name]
@@ -703,6 +717,8 @@ def coalesce_pipelines(sub_proc_names, slice_info):
     coalesced_tables = {}
     for table_name in omnibus_tables:
         df = pd.concat(omnibus_tables[table_name], sort=False)
+        if table_name in margin_tables:
+            household_margins.check_coalesced(df, lowest, targets)
         info(f"adding omnibus table {table_name} {df.shape}")
         pipeline.replace_table(table_name, df)
         coalesced_tables[table_name] = df

@@ -222,6 +222,8 @@ def build_crosswalk_table():
         low_control_data_df[low_geography]
     )
     crosswalk = crosswalk[rows_in_low_controls]
+    if bs_options.enforce_household_margins():
+        household_margins.check_hierarchy(crosswalk, geographies)
 
     # Ensure consistent nesting of geography hierarchies. e.g., a tract cannot be in two PUMAS
     geos = config.setting("geographies")
