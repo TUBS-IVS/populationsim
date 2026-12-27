@@ -556,3 +556,31 @@ def test_resumed_step_checks_source_and_parent_coverage(monkeypatch, settings, p
     monkeypatch.setattr(step.inject, "get_table", tables.get)
     with pytest.raises(ValueError, match=error):
         _run_sub_balancing(monkeypatch, settings, problem, positive)
+
+
+@pytest.mark.parametrize("positive", [False, True])
+def test_parent_without_any_children_cannot_disappear(monkeypatch, settings, positive):
+    from tests.test_bs_positive_weight_rows import (
+        _run_sub_balancing,
+        _sub_balancing_problem,
+    )
+
+    problem = _sub_balancing_problem({10: [2, 1, 0, 3, 1, 1], 11: [1, 0, 0, 2, 0, 1]})
+    problem[1].drop(problem[1].index[problem[1].TAZ.eq(3)], inplace=True)
+    problem[3]["TAZ"].drop(3, inplace=True)
+    with pytest.raises(ValueError, match="parent donor"):
+        _run_sub_balancing(monkeypatch, settings, problem, positive)
+
+
+def test_parent_first_integerized_in_workers():
+    from populationsim.integerizing import household_margins
+
+    seed = pd.DataFrame({"P": [1, 2], "hh_id": [3, 5], "balanced_weight": 1.0})
+    integer = seed.assign(integer_weight=1)
+    parts = [integer.iloc[:1], integer.iloc[1:]]
+    pd.testing.assert_frame_equal(household_margins.parent_for_merge(seed, parts), integer)
+    pd.testing.assert_frame_equal(household_margins.parent_for_merge(None, parts), integer)
+    # A previous complete parent margin must remain authoritative on resume.
+    assert household_margins.parent_for_merge(integer, [parts[0]]) is integer
+    with pytest.raises(ValueError, match="parent donor"):
+        household_margins.parent_for_merge(seed, [])

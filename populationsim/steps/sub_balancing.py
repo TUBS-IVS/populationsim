@@ -271,14 +271,15 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
 
     parent_controls_df = get_control_table(parent_geography)
     sub_controls_df = get_control_table(geography)
-    if (
+    check_complete = (
         len(sub_geographies) == 1
         and bs_options.enforce_household_margins()
         and not (
             inject.get_injectable("is_sub_task", False)
             and inject.get_injectable("num_processes", 1) > 1
         )
-    ):
+    )
+    if check_complete:
         targets = sub_controls_df[total_hh_control_col]
         household_margins.check_original_tables(geographies, targets)
         # Match the parent intersection used by the balancing loop below.
@@ -422,6 +423,13 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
         )
     else:
         integer_weights_df = pd.concat(integer_weights_list)
+
+    # Sliced runs perform the same checks after all workers are combined.
+    if check_complete:
+        household_margins.check_coalesced(integer_weights_df, geography, targets)
+        household_margins.check_parent_rows(
+            integer_weights_df, weights_df, parent_geography, settings["household_id_col"]
+        )
 
     logger.info(f"adding table {weight_table_name(geography)}")
     inject.add_table(weight_table_name(geography), integer_weights_df)

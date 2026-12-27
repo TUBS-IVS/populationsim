@@ -218,8 +218,17 @@ def margin_tables(omnibus, produced, geography):
     return names
 
 
+def parent_for_merge(original, parts):
+    """Use unsliced integer weights unless the workers created them."""
+    if original is not None and "integer_weight" in original:
+        return original
+    if not parts or any("integer_weight" not in part for part in parts):
+        raise ValueError("Missing integer parent donor weights at coalescing")
+    return pd.concat(parts, sort=False)
+
+
 def check_parent_rows(weights, parent, geography, household_id):
-    """A resumed worker must use the same donor counts as the parent pipeline."""
+    """Preserve all selected donors, even parents missing from the crosswalk."""
     keys = [geography, household_id]
 
     def totals(frame):
@@ -233,7 +242,7 @@ def check_parent_rows(weights, parent, geography, household_id):
         return positive.groupby(keys, observed=True)["integer_weight"].sum()
 
     if not totals(weights).subtract(totals(parent), fill_value=0).eq(0).all():
-        raise ValueError(f"{geography}: coalesced weights differ from parent donor totals")
+        raise ValueError(f"{geography}: weights differ from parent donor totals")
 
 
 def check_coalesced(weights, geography, targets):
