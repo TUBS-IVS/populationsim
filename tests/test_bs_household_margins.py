@@ -752,3 +752,29 @@ def test_exact_large_cell_ids_survive_mixed_numeric_expansion(monkeypatch, setti
     assert int(actual.Z.iloc[0]) == key
     with pytest.raises(ValueError, match="expanded"):
         margins.check_expanded(actual.assign(Z=float(key)), "Z", targets.num_hh)
+
+
+def test_mirrored_parent_must_contain_every_original_donor():
+    from populationsim.integerizing import household_margins as margins
+
+    full = pd.DataFrame({"P": [10, 20], "hh_id": [3, 5], "integer_weight": 1})
+    with pytest.raises(ValueError, match="parent donor"):
+        margins.parent_for_merge(full, None, "P", preserve_by="hh_id", mirrored=full.iloc[:1])
+    verified = margins.parent_for_merge(full, None, "P", preserve_by="hh_id", mirrored=full)
+    pd.testing.assert_frame_equal(verified, full)
+
+
+def test_large_numeric_ids_must_match_the_actual_crosswalk():
+    from populationsim.integerizing import household_margins as margins
+
+    key = 10**16 + 1
+    walk = pd.DataFrame({"P": [1], "Z": [float(key)]})
+    targets = pd.Series([1], index=[key])
+    weights = pd.DataFrame({"P": [1], "Z": [key], "integer_weight": 1})
+    with pytest.raises(ValueError, match="missing from crosswalk"):
+        margins.check_cell_coverage(walk, "Z", targets)
+    with pytest.raises(ValueError, match="assignment.*crosswalk"):
+        margins.check_assignments(weights, "Z", walk.set_index("Z"))
+    parents = pd.DataFrame({"P": [float(key)], "Z": [1]})
+    with pytest.raises(ValueError, match="control.*crosswalk"):
+        margins.check_hierarchy(parents, ["P", "Z"], parents.assign(P=key))

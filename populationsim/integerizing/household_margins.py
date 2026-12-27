@@ -219,9 +219,10 @@ def check_hierarchy(crosswalk, geographies, controls=None):
     if controls is not None:
         for parent in geographies[:-1]:
             if parent in controls:
-                assigned = controls[lowest].map(assignments[parent])
-                if (assigned.notna() & ~assigned.eq(controls[parent]).fillna(False)).any():
-                    raise ValueError(f"{parent}: control data disagree with crosswalk")
+                assigned = assignments[parent].to_dict()
+                for cell, value in zip(controls[lowest].tolist(), controls[parent].tolist()):
+                    if cell in assigned and (pd.isna(value) or assigned[cell] != value):
+                        raise ValueError(f"{parent}: control data disagree with crosswalk")
     return assignments
 
 
@@ -231,9 +232,11 @@ def check_assignments(weights, geography, assignments):
         raise ValueError(f"{geography}: no crosswalk for household assignments")
     columns = assignments.columns.intersection(weights.columns)
     observed = weights.loc[weights["integer_weight"] > 0, [geography, *columns]]
-    paths = observed.drop_duplicates().reset_index(drop=True)
-    expected = assignments.reindex(paths[geography])[columns].reset_index(drop=True)
-    if not expected.eq(paths[columns]).fillna(False).all().all():
+    # Compare tuples column by column. A mixed numeric pandas join can
+    # silently round different integer IDs onto the same float64 key.
+    expected = set(assignments[columns].itertuples(index=True, name=None))
+    actual = observed.drop_duplicates().itertuples(index=False, name=None)
+    if any(row not in expected for row in actual):
         raise ValueError(f"{geography}: household assignment disagrees with crosswalk")
 
 
@@ -297,8 +300,10 @@ def margin_tables(omnibus, produced, geography, existing=()):
     return names
 
 
-def parent_for_merge(original, parts, geography, *, preserve_by=None):
-    """Use current draws, checking their coverage against the unsliced totals."""
+def parent_for_merge(original, parts, geography, *, preserve_by=None, mirrored=None):
+    """Check the parent table that will actually be written to the checkpoint."""
+    if mirrored is not None:
+        parts = [mirrored]
     available = original is not None and "integer_weight" in original
     if preserve_by is not None and not available:
         raise ValueError(f"{geography}: missing original parent donor weights")
@@ -348,7 +353,8 @@ def check_cell_coverage(crosswalk, geography, targets):
     """Check all requested cells before splitting the crosswalk into parent areas."""
     check_cell_ids(targets.index, geography)
     _counts(targets, "cell_totals")
-    missing = targets.index[(targets > 0) & ~targets.index.isin(crosswalk[geography])]
+    covered = set(crosswalk[geography].tolist())
+    missing = [key for key in targets.index[targets > 0].tolist() if key not in covered]
     if len(missing):
         raise ValueError(
             f"{geography}: {len(missing)} positive cells missing from crosswalk, "

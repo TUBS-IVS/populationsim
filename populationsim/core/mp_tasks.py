@@ -728,6 +728,7 @@ def coalesce_pipelines(sub_proc_names, slice_info, models=None):
                 omnibus_tables.get(weight_table_name(parent)),
                 parent,
                 preserve_by=None if redraw else household_id,
+                mirrored=mirrored_tables.get(weight_table_name(parent)),
             )
 
     # - add mirrored tables to pipeline
