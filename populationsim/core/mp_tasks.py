@@ -695,17 +695,28 @@ def coalesce_pipelines(sub_proc_names, slice_info):
 
     # Keep the original table before worker slices can replace it. A resumed
     # run may have skipped setup with different integerizer settings.
-    from populationsim.core.helper import get_control_table, weight_table_name
+    from populationsim.core.helper import (
+        get_control_table,
+        get_weight_table,
+        weight_table_name,
+    )
     from populationsim.integerizing import bs_options, household_margins
 
     margin_tables = set()
     if bs_options.enforce_household_margins():
-        lowest = config.setting("geographies")[-1]
-        margin_tables = set(omnibus_tables).intersection(
-            {weight_table_name(lowest), weight_table_name(lowest, sparse=True)}
+        parent, lowest = config.setting("geographies")[-2:]
+        # Unrelated later steps may mirror both already complete tables.
+        produced = set(tables).difference(pipeline.checkpointed_tables())
+        margin_tables = household_margins.margin_tables(
+            omnibus_tables, produced.union(omnibus_tables), lowest
         )
         if margin_tables:
             targets = get_control_table(lowest)[config.setting("total_hh_control")]
+            household_id = config.setting("household_id_col")
+            parent_weights = get_weight_table(parent)
+            if parent_weights is None and weight_table_name(parent) in omnibus_tables:
+                # The same parallel step may have generated both levels.
+                parent_weights = pd.concat(omnibus_tables[weight_table_name(parent)], sort=False)
 
     # - add mirrored tables to pipeline
     for table_name in mirrored_tables:
@@ -719,6 +730,7 @@ def coalesce_pipelines(sub_proc_names, slice_info):
         df = pd.concat(omnibus_tables[table_name], sort=False)
         if table_name in margin_tables:
             household_margins.check_coalesced(df, lowest, targets)
+            household_margins.check_parent_rows(df, parent_weights, parent, household_id)
         info(f"adding omnibus table {table_name} {df.shape}")
         pipeline.replace_table(table_name, df)
         coalesced_tables[table_name] = df

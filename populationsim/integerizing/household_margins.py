@@ -186,6 +186,33 @@ def check_hierarchy(crosswalk, geographies):
         raise ValueError(f"{geographies[-1]}: a cell belongs to multiple parents")
 
 
+def margin_tables(omnibus, produced, geography):
+    """Both the stored weights and expansion input must contain all workers."""
+    from populationsim.core.helper import weight_table_name
+
+    names = {weight_table_name(geography), weight_table_name(geography, sparse=True)}
+    if not names.intersection(produced):
+        return set()
+    if not names.issubset(omnibus):
+        raise ValueError(f"{geography}: coalesce both household weight tables")
+    return names
+
+
+def check_parent_rows(weights, parent, geography, household_id):
+    """A resumed worker must use the same donor counts as the parent pipeline."""
+    keys = [geography, household_id]
+
+    def totals(frame):
+        if frame is None or frame[keys].isna().any().any():
+            raise ValueError(f"{geography}: missing parent donor weights or IDs")
+        _counts(frame["integer_weight"], "integer_weight")
+        positive = frame.loc[frame["integer_weight"] > 0]
+        return positive.groupby(keys, observed=True)["integer_weight"].sum()
+
+    if not totals(weights).subtract(totals(parent), fill_value=0).eq(0).all():
+        raise ValueError(f"{geography}: coalesced weights differ from parent donor totals")
+
+
 def check_coalesced(weights, geography, targets):
     """Check all workers against the pre-split controls, even on resume."""
     _counts(targets, "cell_totals")

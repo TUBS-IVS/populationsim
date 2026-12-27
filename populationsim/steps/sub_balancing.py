@@ -274,7 +274,10 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
     if (
         len(sub_geographies) == 1
         and bs_options.enforce_household_margins()
-        and not inject.get_injectable("is_sub_task", False)
+        and not (
+            inject.get_injectable("is_sub_task", False)
+            and inject.get_injectable("num_processes", 1) > 1
+        )
     ):
         household_margins.check_cell_coverage(
             crosswalk_df, geography, sub_controls_df[total_hh_control_col]

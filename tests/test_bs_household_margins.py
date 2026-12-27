@@ -421,6 +421,16 @@ def test_missing_cell_mapping(monkeypatch, settings, positive):
     )
 
     problem = _sub_balancing_problem({10: [2, 1, 0, 3, 1, 1], 11: [1, 0, 0, 2, 0, 1]})
+    get = step.inject.get_injectable
+
+    def worker(key, default=None, **kwargs):
+        if key == "is_sub_task":
+            return True
+        if key == "num_processes":
+            return 1
+        return get(key, default, **kwargs)
+
+    monkeypatch.setattr(step.inject, "get_injectable", worker)
     problem[3]["TAZ"].loc[4] = [2, 1]
     with pytest.raises(ValueError, match="missing from crosswalk"):
         _run_sub_balancing(monkeypatch, settings, problem, positive)
@@ -478,3 +488,24 @@ def test_two_workers_meet_all_published_cell_controls(tmp_path):
     pd.testing.assert_series_equal(
         ids.groupby("TAZ").size(), targets.sort_index(), check_names=False
     )
+
+
+def test_missing_sparse_merge_is_not_a_complete_run():
+    from populationsim.integerizing import household_margins
+
+    names = {"Z_weights", "Z_weights_sparse"}
+    with pytest.raises(ValueError, match="coalesce"):
+        household_margins.margin_tables({"Z_weights"}, names, "Z")
+    assert household_margins.margin_tables(names, names, "Z") == names
+
+
+def test_resumed_worker_cannot_duplicate_a_parent_donor():
+    from populationsim.integerizing import household_margins
+
+    parent = pd.DataFrame({"P": 1, "hh_id": [3, 5], "integer_weight": [1, 1]})
+    weights = parent.assign(Z=[4, 6])
+    household_margins.check_parent_rows(weights, parent, "P", "hh_id")
+    with pytest.raises(ValueError, match="parent donor"):
+        household_margins.check_parent_rows(
+            weights.assign(hh_id=3), parent, "P", "hh_id"
+        )
