@@ -411,3 +411,24 @@ def test_repair_rejects_output_overflow(monkeypatch, settings):
     _balance_to(monkeypatch, [[3, 1], [0, 0]])
     with pytest.raises(ValueError, match="output range"):
         step.balance_and_integerize(**_problem(donors=(3, 1), cells=(2, 2)))
+
+
+@pytest.mark.parametrize("positive", [False, True])
+def test_missing_cell_mapping(monkeypatch, settings, positive):
+    from tests.test_bs_positive_weight_rows import (
+        _run_sub_balancing,
+        _sub_balancing_problem,
+    )
+
+    problem = _sub_balancing_problem({10: [2, 1, 0, 3, 1, 1], 11: [1, 0, 0, 2, 0, 1]})
+    problem[3]["TAZ"].loc[4] = [2, 1]
+    with pytest.raises(ValueError, match="missing from crosswalk"):
+        _run_sub_balancing(monkeypatch, settings, problem, positive)
+
+
+def test_overfull_does_not_skip_control_validation(monkeypatch, settings):
+    _balance_to(monkeypatch, [[1, 1], [0, 0]])
+    problem = _problem()
+    problem["control_spec"].loc[1, "importance"] = np.nan
+    with pytest.raises(ValueError, match="importance.*NaN"):
+        step.balance_and_integerize(**problem)

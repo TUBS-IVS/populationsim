@@ -275,6 +275,14 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
 
     parent_controls_df = get_control_table(parent_geography)
     sub_controls_df = get_control_table(geography)
+    if (
+        len(sub_geographies) == 1
+        and bs_options.enforce_household_margins()
+        and not inject.get_injectable("is_sub_task", False)
+    ):
+        household_margins.check_cell_coverage(
+            crosswalk_df, geography, sub_controls_df[total_hh_control_col]
+        )
 
     weights_df = get_weight_table(parent_geography)
     assert weights_df is not None

@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from populationsim.integerizing import controlled_search, path_record
+from populationsim.integerizing import controlled_rounding, controlled_search, path_record
 from populationsim.integerizing.controlled_search import COST_SCALE
 from populationsim.integerizing.wrappers import reshape_result
 
@@ -177,6 +177,19 @@ def allocate_households(
     )
 
 
+def check_cell_coverage(crosswalk, geography, targets):
+    """Check all requested cells before splitting the crosswalk into parent areas."""
+    if targets.index.hasnans or not targets.index.is_unique:
+        raise ValueError(f"{geography}: expected unique, non-null cell IDs")
+    _counts(targets, "cell_totals")
+    missing = targets.index[(targets > 0) & ~targets.index.isin(crosswalk[geography])]
+    if len(missing):
+        raise ValueError(
+            f"{geography}: {len(missing)} positive cells missing from crosswalk, "
+            f"including {missing[0]!r}"
+        )
+
+
 def align_incidence(incidence, parent, targets, trace_label):
     """Align the incidence rows to the parent's original donor order before balancing."""
     for name, ids in (
@@ -257,7 +270,17 @@ def integerize_with_margins(integerizer, parent_weights, initial_support, **kwar
     allowed = support.to_numpy().T
     floors = _floors(weights, cells, donors, allowed)
     overfull = (floors.sum(axis=1) > cells).any() or (floors.sum(axis=0) > donors).any()
-    if not overfull:
+    if overfull:
+        # The direct repair skips the controlled solver. Preserve its checks on
+        # both subzone and parent attributes, including zero-incidence controls.
+        spec = kwargs["control_spec"]
+        controlled_rounding._checked(
+            "importance", spec["importance"], (len(spec),), allow_inf=True
+        )
+        controlled_rounding._checked(
+            "incidence", kwargs["incidence_df"][spec.target], (len(ids), len(spec))
+        )
+    else:
         kwargs["sub_weights"] = balanced
         result = integerizer(**kwargs)
         x = _candidate(result, geography, zones.index, ids)

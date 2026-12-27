@@ -11,7 +11,7 @@ import numpy as np
 from populationsim.core import inject, pipeline, config
 from populationsim.core.assign import assign_variable
 from populationsim.core.helper import control_table_name, get_control_data_table
-from populationsim.integerizing import bs_options
+from populationsim.integerizing import bs_options, household_margins
 
 logger = logging.getLogger(__name__)
 
@@ -412,6 +412,12 @@ def setup_data_structures(settings, households, persons):
         # Remove zones from xwalk missing from controls (e.g. zones with zero households)
         crosswalk_df = crosswalk_df[crosswalk_df[g].isin(controls.index)]
         inject.add_table(control_table_name(g), controls)
+
+    # A worker may only see its own slice, so check the full control table here.
+    if bs_options.enforce_household_margins():
+        household_margins.check_cell_coverage(
+            crosswalk_df, geographies[-1], controls[config.setting("total_hh_control")]
+        )
 
     # update xwalk object
     pipeline.replace_table("crosswalk", crosswalk_df)
