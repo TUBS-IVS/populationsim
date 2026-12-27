@@ -263,6 +263,13 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
 
     sub_geographies = geographies[geographies.index(geography) :]
     parent_geographies = geographies[: geographies.index(geography)]
+    if len(sub_geographies) == 1 and bs_options.enforce_household_margins():
+        # Check once across seed zones before validating individual parents.
+        paths = crosswalk_df[parent_geographies + [geography]].drop_duplicates()
+        if paths.isna().any().any():
+            raise ValueError(f"{geography}: missing ID in household crosswalk")
+        if paths[geography].duplicated().any():
+            raise ValueError(f"{geography}: a cell belongs to multiple parents")
 
     total_hh_control_col = config.setting("total_hh_control")
 

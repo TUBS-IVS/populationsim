@@ -13,6 +13,9 @@ from populationsim.integerizing import controlled_search, path_record
 from populationsim.integerizing.controlled_search import COST_SCALE
 from populationsim.integerizing.wrappers import reshape_result
 
+# The upstream dense and positive-row output paths cast weights to numpy int.
+_OUTPUT_MAX = np.iinfo(int).max
+
 
 def _counts(values, name):
     values = np.asarray(values)
@@ -269,10 +272,13 @@ def integerize_with_margins(integerizer, parent_weights, initial_support, **kwar
             return result
 
     # Resolve ties in ID order, then restore both original axis orders.
-    z = zones.index.argsort()
-    h = ids.argsort()
+    # Pandas orders mixed integer/string labels without comparing unlike types.
+    z = pd.factorize(zones.index, sort=True)[0].argsort()
+    h = pd.factorize(ids, sort=True)[0].argsort()
     order = np.ix_(z, h)
     x, stats = allocate_households(weights[order], cells[z], donors[h], allowed[order])
+    if (x > _OUTPUT_MAX).any():
+        raise ValueError(f"{label}: household allocation exceeds integer output range")
     integer = pd.DataFrame(x.T, index=ids[h], columns=zones.values[z]).reindex(
         index=ids, columns=zones.values
     )

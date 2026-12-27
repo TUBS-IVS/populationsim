@@ -126,7 +126,9 @@ whole units in either direction goes directly to a simultaneous min-cost flow. O
 the usual controlled result is kept if both margins match and every placement uses an
 initially allowed, still positive weight. A failed check starts the flow from the original
 balanced weights. The flow result goes straight to the usual dense or sparse output.
-Unequal totals, invalid inputs, solver errors and insufficient allowed capacity stop the run.
+The initial controlled solver retains its usual sequential fallback. The same margin
+checks apply to that result. Unequal totals, ambiguous cell assignments, invalid inputs,
+repair solver errors and insufficient allowed capacity stop the run.
 
 Each donor represents one parent weight row. With `GROUP_BY_INCIDENCE_SIGNATURE: true`,
 that row represents a group of households. The later `expand_households` step draws

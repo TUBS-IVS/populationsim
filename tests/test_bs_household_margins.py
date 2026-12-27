@@ -371,3 +371,43 @@ def test_cost_overflow_on_reopening():
 def test_zero_supply():
     x, stats = allocate_households([[0, 0]], [0], [0, 0], [[False, False]])
     assert x.tolist() == [[0, 0]] and stats["path"] == "empty"
+
+
+@pytest.mark.parametrize("positive", [False, True])
+def test_cell_owned_by_two_parents(monkeypatch, settings, positive):
+    from tests.test_bs_positive_weight_rows import (
+        _run_sub_balancing,
+        _sub_balancing_problem,
+    )
+
+    problem = _sub_balancing_problem({10: [2, 1, 0, 3, 1, 1], 11: [1, 0, 0, 2, 0, 1]})
+    crosswalk = problem[1]
+    crosswalk.loc[3] = crosswalk.iloc[1]
+    crosswalk.loc[3, "TRACT"] = 11
+    with pytest.raises(ValueError, match="multiple parents"):
+        _run_sub_balancing(monkeypatch, settings, problem, positive)
+
+
+def test_mixed_donor_ids_follow_stable_order(monkeypatch, settings):
+    _balance_to(monkeypatch, [[1, 1], [0, 0]])
+    problem = _problem()
+    for key in ("parent_weights", "incidence_df"):
+        problem[key].index = pd.Index([30, "A"], name="hh_id")
+    before = step.balance_and_integerize(**problem)
+    problem["parent_weights"] = problem["parent_weights"].iloc[::-1]
+    after = step.balance_and_integerize(**problem)
+    assert after.hh_id.tolist() == ["A", 30, "A", 30]
+    keys = ["Z", "hh_id"]
+    pd.testing.assert_series_equal(
+        before.set_index(keys).integer_weight.sort_index(),
+        after.set_index(keys).integer_weight.sort_index(),
+    )
+
+
+def test_repair_rejects_output_overflow(monkeypatch, settings):
+    from populationsim.integerizing import household_margins
+
+    monkeypatch.setattr(household_margins, "_OUTPUT_MAX", 1, raising=False)
+    _balance_to(monkeypatch, [[3, 1], [0, 0]])
+    with pytest.raises(ValueError, match="output range"):
+        step.balance_and_integerize(**_problem(donors=(3, 1), cells=(2, 2)))
