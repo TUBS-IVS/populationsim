@@ -263,7 +263,8 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
 
     sub_geographies = geographies[geographies.index(geography) :]
     parent_geographies = geographies[: geographies.index(geography)]
-    if len(sub_geographies) == 1 and bs_options.enforce_household_margins():
+    exact_margins = len(sub_geographies) == 1 and bs_options.enforce_household_margins()
+    if exact_margins:
         # Check once across seed zones before validating individual parents.
         household_margins.check_hierarchy(crosswalk_df, geographies)
 
@@ -271,13 +272,9 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
 
     parent_controls_df = get_control_table(parent_geography)
     sub_controls_df = get_control_table(geography)
-    check_complete = (
-        len(sub_geographies) == 1
-        and bs_options.enforce_household_margins()
-        and not (
-            inject.get_injectable("is_sub_task", False)
-            and inject.get_injectable("num_processes", 1) > 1
-        )
+    check_complete = exact_margins and not (
+        inject.get_injectable("is_sub_task", False)
+        and inject.get_injectable("num_processes", 1) > 1
     )
     if check_complete:
         targets = sub_controls_df[total_hh_control_col]
@@ -392,18 +389,24 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
                 )
 
             # add higher level geography id columns to facilitate summaries
-            parent_geography_ids = crosswalk_df.loc[
+            parent_rows = crosswalk_df.loc[
                 crosswalk_df[parent_geography] == parent_id, parent_geographies
-            ].max(axis=0)
-            for z in parent_geography_ids.index:
-                zone_weights_df[z] = parent_geography_ids[z]
+            ]
+            if exact_margins:
+                # A cross-column reduction of int64 and uint64 can round IDs to float64.
+                for z in parent_geographies:
+                    zone_weights_df[z] = parent_rows[z].max()
+            else:
+                parent_geography_ids = parent_rows.max(axis=0)
+                for z in parent_geography_ids.index:
+                    zone_weights_df[z] = parent_geography_ids[z]
 
             integer_weights_list.append(zone_weights_df)
 
     if positive_only:
         integer_weights_df = positive_weight_rows.concat_kept(integer_weights_list)
         stored_zones = sub_controls_df.index
-        if len(sub_geographies) == 1 and bs_options.enforce_household_margins():
+        if exact_margins:
             # balance_and_integerize omits zones with a zero household target.
             stored_zones = stored_zones[sub_controls_df[total_hh_control_col] != 0]
         dense_keys = positive_weight_rows.dense_zone_keys(

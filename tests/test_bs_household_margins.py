@@ -778,3 +778,21 @@ def test_large_numeric_ids_must_match_the_actual_crosswalk():
     parents = pd.DataFrame({"P": [float(key)], "Z": [1]})
     with pytest.raises(ValueError, match="control.*crosswalk"):
         margins.check_hierarchy(parents, ["P", "Z"], parents.assign(P=key))
+
+
+@pytest.mark.parametrize("positive", [False, True])
+def test_parent_ids_keep_integer_precision_across_geographies(monkeypatch, settings, positive):
+    from tests.test_bs_positive_weight_rows import (
+        _run_sub_balancing,
+        _sub_balancing_problem,
+    )
+
+    problem = _sub_balancing_problem({10: [2, 1, 0, 3, 1, 1], 11: [1, 0, 0, 2, 0, 1]})
+    region = 10**16 + 1
+    for table in (problem[1], problem[4]):
+        table["REGION"] = region
+        table["PUMA"] = table["PUMA"].astype("uint64")
+    added = _run_sub_balancing(monkeypatch, settings, problem, positive)
+    result = added["TAZ_weights_sparse"]
+    assert set(result["REGION"].tolist()) == {region}
+    assert result.groupby("TAZ").integer_weight.sum().to_dict() == {1: 5, 2: 3, 3: 4}
