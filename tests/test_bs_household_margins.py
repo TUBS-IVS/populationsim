@@ -578,9 +578,47 @@ def test_parent_first_integerized_in_workers():
     seed = pd.DataFrame({"P": [1, 2], "hh_id": [3, 5], "balanced_weight": 1.0})
     integer = seed.assign(integer_weight=1)
     parts = [integer.iloc[:1], integer.iloc[1:]]
-    pd.testing.assert_frame_equal(household_margins.parent_for_merge(seed, parts), integer)
-    pd.testing.assert_frame_equal(household_margins.parent_for_merge(None, parts), integer)
-    # A previous complete parent margin must remain authoritative on resume.
-    assert household_margins.parent_for_merge(integer, [parts[0]]) is integer
+    for old in (seed, None, integer.assign(hh_id=[7, 9])):
+        pd.testing.assert_frame_equal(
+            household_margins.parent_for_merge(old, parts, "P"), integer
+        )
+    assert household_margins.parent_for_merge(integer, [], "P") is integer
+    with pytest.raises(ValueError, match="unsliced"):
+        household_margins.parent_for_merge(integer, [parts[0]], "P")
     with pytest.raises(ValueError, match="parent donor"):
-        household_margins.parent_for_merge(seed, [])
+        household_margins.parent_for_merge(seed, [], "P")
+
+
+def test_mirrored_resume_still_checks_both_tables():
+    from populationsim.integerizing import household_margins
+
+    names = {"Z_weights", "Z_weights_sparse"}
+    assert household_margins.margin_tables(set(), names, "Z", names) == names
+    with pytest.raises(ValueError, match="coalesce"):
+        household_margins.margin_tables(set(), names, "Z", set())
+
+
+def test_control_parent_column_must_match_crosswalk(settings, monkeypatch):
+    from importlib import import_module
+    from types import SimpleNamespace
+
+    setup = import_module("populationsim.steps.setup_data_structures")
+    settings["geographies"] = ["REGION", "PUMA", "TAZ"]
+    walk = pd.DataFrame({"REGION": 1, "PUMA": [10, 11], "TAZ": [1, 2]})
+    controls = walk.assign(PUMA=[11, 10], HHBASE=1)
+    monkeypatch.setattr(
+        setup.inject, "get_table", lambda name: SimpleNamespace(to_frame=lambda: walk)
+    )
+    monkeypatch.setattr(setup, "get_control_data_table", lambda g: controls)
+    with pytest.raises(ValueError, match="control.*crosswalk"):
+        setup.build_crosswalk_table()
+
+
+def test_zeroed_donor_is_checked_before_reopening(monkeypatch, settings):
+    _balance_to(monkeypatch, [[0.75, 0.0], [0.75, 0.0]])
+    problem = _problem(donors=(1, 1), cells=(1, 1))
+    problem["incidence_df"].loc[10, "person"] = np.nan
+    problem["control_spec"].loc[1, "geography"] = "P"
+    problem["sub_controls_df"].drop(columns="person", inplace=True)
+    with pytest.raises(ValueError, match="incidence.*non-finite"):
+        step.balance_and_integerize(**problem)

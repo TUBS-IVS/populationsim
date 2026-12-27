@@ -189,15 +189,16 @@ def check_original_tables(geographies, targets):
 
     lowest = geographies[-1]
     controls = inject.get_table(f"{lowest}_control_data", None)
-    ids = targets.index if controls is None else pd.Index(controls.to_frame()[lowest])
+    data = None if controls is None else controls.to_frame()
+    ids = targets.index if data is None else pd.Index(data[lowest])
     check_cell_ids(ids, lowest)
     raw = inject.get_table("geo_cross_walk", None)
     if raw is not None:
         walk = raw.to_frame()
-        check_hierarchy(walk.loc[walk[lowest].isin(ids)], geographies)
+        check_hierarchy(walk.loc[walk[lowest].isin(ids)], geographies, data)
 
 
-def check_hierarchy(crosswalk, geographies):
+def check_hierarchy(crosswalk, geographies, controls=None):
     """Reject ambiguous paths before aggregation can discard one of the parents."""
     paths = crosswalk[list(geographies)].drop_duplicates()
     if paths.isna().any().any():
@@ -205,26 +206,45 @@ def check_hierarchy(crosswalk, geographies):
     if paths[geographies[-1]].duplicated().any():
         raise ValueError(f"{geographies[-1]}: a cell belongs to multiple parents")
 
+    # Aggregation uses the parent columns of the controls when present.
+    if controls is not None:
+        lowest = geographies[-1]
+        assignments = paths.set_index(lowest)
+        for parent in geographies[:-1]:
+            if parent in controls:
+                assigned = controls[lowest].map(assignments[parent])
+                if (assigned.notna() & ~assigned.eq(controls[parent]).fillna(False)).any():
+                    raise ValueError(f"{parent}: control data disagree with crosswalk")
 
-def margin_tables(omnibus, produced, geography):
+
+def margin_tables(omnibus, produced, geography, existing=()):
     """Both the stored weights and expansion input must contain all workers."""
     from populationsim.core.helper import weight_table_name
 
     names = {weight_table_name(geography), weight_table_name(geography, sparse=True)}
     if not names.intersection(produced):
         return set()
+    # A later step may mirror intact tables. Validate these too, since an
+    # incorrectly configured resume can mirror just the first worker.
+    if names.issubset(existing) and names.issubset(produced) and names.isdisjoint(omnibus):
+        return names
     if not names.issubset(omnibus):
         raise ValueError(f"{geography}: coalesce both household weight tables")
     return names
 
 
-def parent_for_merge(original, parts):
-    """Use unsliced integer weights unless the workers created them."""
-    if original is not None and "integer_weight" in original:
+def parent_for_merge(original, parts, geography):
+    """Use current draws, checking their coverage against the unsliced totals."""
+    available = original is not None and "integer_weight" in original
+    if not parts and available:
         return original
     if not parts or any("integer_weight" not in part for part in parts):
         raise ValueError("Missing integer parent donor weights at coalescing")
-    return pd.concat(parts, sort=False)
+    current = pd.concat(parts, sort=False)
+    if available:
+        totals = original.groupby(original[geography], observed=True)["integer_weight"].sum()
+        check_coalesced(current, geography, totals)
+    return current
 
 
 def check_parent_rows(weights, parent, geography, household_id):
@@ -352,17 +372,16 @@ def integerize_with_margins(integerizer, parent_weights, initial_support, **kwar
     allowed = support.to_numpy().T
     floors = _floors(weights, cells, donors, allowed)
     overfull = (floors.sum(axis=1) > cells).any() or (floors.sum(axis=0) > donors).any()
-    if overfull:
-        # The direct repair skips the controlled solver. Preserve its checks on
-        # both subzone and parent attributes, including zero-incidence controls.
-        spec = kwargs["control_spec"]
-        controlled_rounding._checked(
-            "importance", spec["importance"], (len(spec),), allow_inf=True
-        )
-        controlled_rounding._checked(
-            "incidence", kwargs["incidence_df"][spec.target], (len(ids), len(spec))
-        )
-    else:
+    # A repair can reopen donors omitted by the ordinary solver when every
+    # balanced weight is zero. Check all original rows before either path.
+    spec = kwargs["control_spec"]
+    controlled_rounding._checked(
+        "importance", spec["importance"], (len(spec),), allow_inf=True
+    )
+    controlled_rounding._checked(
+        "incidence", kwargs["incidence_df"][spec.target], (len(ids), len(spec))
+    )
+    if not overfull:
         kwargs["sub_weights"] = balanced
         result = integerizer(**kwargs)
         x = _candidate(result, geography, zones.index, ids)

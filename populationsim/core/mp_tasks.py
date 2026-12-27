@@ -705,17 +705,15 @@ def coalesce_pipelines(sub_proc_names, slice_info):
     margin_tables = set()
     if bs_options.enforce_household_margins():
         parent, lowest = config.setting("geographies")[-2:]
-        # Unrelated later steps may mirror both already complete tables.
-        produced = set(tables).difference(pipeline.checkpointed_tables())
         margin_tables = household_margins.margin_tables(
-            omnibus_tables, produced.union(omnibus_tables), lowest
+            omnibus_tables, tables, lowest, pipeline.checkpointed_tables()
         )
         if margin_tables:
             targets = get_control_table(lowest)[config.setting("total_hh_control")]
             household_margins.check_original_tables(config.setting("geographies"), targets)
             household_id = config.setting("household_id_col")
             parent_weights = household_margins.parent_for_merge(
-                get_weight_table(parent), omnibus_tables.get(weight_table_name(parent))
+                get_weight_table(parent), omnibus_tables.get(weight_table_name(parent)), parent
             )
 
     # - add mirrored tables to pipeline
@@ -728,12 +726,14 @@ def coalesce_pipelines(sub_proc_names, slice_info):
     coalesced_tables = {}
     for table_name in omnibus_tables:
         df = pd.concat(omnibus_tables[table_name], sort=False)
-        if table_name in margin_tables:
-            household_margins.check_coalesced(df, lowest, targets)
-            household_margins.check_parent_rows(df, parent_weights, parent, household_id)
         info(f"adding omnibus table {table_name} {df.shape}")
         pipeline.replace_table(table_name, df)
         coalesced_tables[table_name] = df
+
+    for table_name in margin_tables:
+        df = coalesced_tables.get(table_name, mirrored_tables.get(table_name))
+        household_margins.check_coalesced(df, lowest, targets)
+        household_margins.check_parent_rows(df, parent_weights, parent, household_id)
 
     # fork: one rate line per coalesced positive-row weight table (no-op unless
     # STORE_POSITIVE_WEIGHT_ROWS_ONLY); after the loop, so the crosswalk it reads is
