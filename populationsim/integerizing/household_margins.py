@@ -237,6 +237,33 @@ def check_assignments(weights, geography, assignments):
         raise ValueError(f"{geography}: household assignment disagrees with crosswalk")
 
 
+def merge_stage(models, geography):
+    """Only check ordinary allocations when this step produces or expands them."""
+    from populationsim.core import pipeline
+
+    for model in reversed(models):
+        name, _, raw = model.lstrip(pipeline.NO_CHECKPOINT_PREFIX).partition(".")
+        if name in ("repop_setup_data_structures", "repop_balancing"):
+            return None
+        if name not in ("expand_households", "sub_balancing"):
+            continue
+        args = dict(pipeline.split_arg(a, "=", default=True) for a in raw.split(";") if a)
+        if name == "expand_households":
+            return None if args.get("append") or args.get("replace") else "expanded"
+        if args.get("geography") == geography:
+            return "weights"
+    return None
+
+
+def check_expanded(expanded, geography, targets):
+    """Detect missing and duplicated worker outputs after parallel expansion."""
+    if expanded is None or expanded[geography].isna().any():
+        raise ValueError(f"{geography}: missing expanded households or cell IDs")
+    counts = expanded.groupby(geography, observed=True).size()
+    if not counts.subtract(targets, fill_value=0).eq(0).all():
+        raise ValueError(f"{geography}: expanded household counts differ from the controls")
+
+
 def margin_tables(omnibus, produced, geography, existing=()):
     """Both the stored weights and expansion input must contain all workers."""
     from populationsim.core.helper import weight_table_name

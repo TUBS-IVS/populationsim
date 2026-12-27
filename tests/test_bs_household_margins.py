@@ -672,3 +672,31 @@ def test_resume_at_expansion_rejects_stale_weights(settings, monkeypatch, stale)
         error = "assignment.*crosswalk"
     with pytest.raises(ValueError, match=error):
         expand.expand_households()
+
+
+@pytest.mark.parametrize(
+    "models,expected",
+    [
+        (["initial_seed_balancing", "integerize_final_seed_weights"], None),
+        (["sub_balancing.geography=P"], None),
+        (["sub_balancing.geography=Z"], "weights"),
+        (["_sub_balancing.geography=Z", "expand_households"], "expanded"),
+        (["expand_households"], "expanded"),
+        (["repop_balancing", "expand_households.repop;replace"], None),
+        (["expand_households", "repop_setup_data_structures"], None),
+    ],
+)
+def test_only_validate_active_parallel_household_stage(models, expected):
+    from populationsim.integerizing import household_margins
+
+    assert household_margins.merge_stage(models, "Z") == expected
+
+
+@pytest.mark.parametrize("cells", [[1], [1, 2, 1, 2]])
+def test_parallel_expansion_cannot_drop_or_duplicate_a_worker(cells):
+    from populationsim.integerizing import household_margins
+
+    targets = pd.Series([1, 1], index=[1, 2])
+    household_margins.check_expanded(pd.DataFrame({"Z": [1, 2]}), "Z", targets)
+    with pytest.raises(ValueError, match="expanded"):
+        household_margins.check_expanded(pd.DataFrame({"Z": cells}), "Z", targets)

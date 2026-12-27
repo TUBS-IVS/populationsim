@@ -137,10 +137,14 @@ stored counts but cannot repair them or reconstruct the initial support.
 Resuming after expansion skips these checks. The option applies to the last
 sub-geography allocation, outside any later repopulation append or replace steps.
 
-The example merges both weight tables before ordinary expansion. If you also
-run `expand_households` inside a sliced step with `slice.except: true`, include
-`expanded_household_ids` in `slice.coalesce`. Otherwise the pipeline mirrors
-only the first worker's expanded IDs, even if both weight tables are complete.
+The example merges both weight tables before ordinary expansion. For a
+separate parallel expansion with `slice.except: true`, partition the lowest
+sparse weight table (for example `TAZ_weights_sparse`) in `slice.tables` so
+each worker expands only its own rows. Include `expanded_household_ids` in
+`slice.coalesce`. Mirroring the input duplicates households, while mirroring
+the output drops other workers. The check compares the merged expansion with
+the original cell controls. Repopulation uses its own changing controls and
+is outside this check.
 
 Each donor represents one parent weight row. With `GROUP_BY_INCIDENCE_SIGNATURE: true`,
 that row represents a group of households. The later `expand_households` step draws

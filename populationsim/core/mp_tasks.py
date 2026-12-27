@@ -602,7 +602,7 @@ def apportion_pipeline(sub_proc_names, step_info):
             pipeline_store[pipeline.CHECKPOINT_TABLE_NAME] = checkpoints_df
 
 
-def coalesce_pipelines(sub_proc_names, slice_info):
+def coalesce_pipelines(sub_proc_names, slice_info, models=None):
     """
     Coalesce the data in the sub_processes apportioned pipelines back into a single pipeline
 
@@ -703,11 +703,17 @@ def coalesce_pipelines(sub_proc_names, slice_info):
     from populationsim.integerizing import bs_options, household_margins
 
     margin_tables = set()
+    stage = None
     if bs_options.enforce_household_margins():
         parent, lowest = config.setting("geographies")[-2:]
-        margin_tables = household_margins.margin_tables(
-            omnibus_tables, tables, lowest, pipeline.checkpointed_tables()
-        )
+        # Direct callers without a step description retain table-based checks.
+        stage = "weights" if models is None else household_margins.merge_stage(models, lowest)
+        if stage and lowest != config.setting("seed_geography"):
+            margin_tables = household_margins.margin_tables(
+                omnibus_tables, tables, lowest, pipeline.checkpointed_tables()
+            )
+            if models is not None and not margin_tables:
+                raise ValueError(f"{lowest}: missing household weight tables at merge")
         if margin_tables:
             targets = get_control_table(lowest)[config.setting("total_hh_control")]
             assignments = household_margins.check_original_tables(
@@ -737,6 +743,10 @@ def coalesce_pipelines(sub_proc_names, slice_info):
         household_margins.check_coalesced(df, lowest, targets)
         household_margins.check_parent_rows(df, parent_weights, parent, household_id)
         household_margins.check_assignments(df, lowest, assignments)
+    if margin_tables and stage == "expanded":
+        name = "expanded_household_ids"
+        expanded = coalesced_tables.get(name, mirrored_tables.get(name))
+        household_margins.check_expanded(expanded, lowest, targets)
 
     # fork: one rate line per coalesced positive-row weight table (no-op unless
     # STORE_POSITIVE_WEIGHT_ROWS_ONLY); after the loop, so the crosswalk it reads is
@@ -994,7 +1004,7 @@ def mp_apportion_pipeline(injectables, sub_proc_names, step_info):
         raise e
 
 
-def mp_coalesce_pipelines(injectables, sub_proc_names, slice_info):
+def mp_coalesce_pipelines(injectables, sub_proc_names, slice_info, models):
     """
     mp entry point for coalesce_pipeline
 
@@ -1011,7 +1021,7 @@ def mp_coalesce_pipelines(injectables, sub_proc_names, slice_info):
     setup_injectables_and_logging(injectables)
 
     try:
-        coalesce_pipelines(sub_proc_names, slice_info)
+        coalesce_pipelines(sub_proc_names, slice_info, models)
     except Exception as e:
         exception(
             f"{type(e).__name__} exception caught in coalesce_pipelines: {str(e)}"
@@ -1414,7 +1424,7 @@ def run_multiprocess(injectables):
                 multiprocessing.Process(
                     target=mp_coalesce_pipelines,
                     name="%s_coalesce" % step_name,
-                    args=(injectables, sub_proc_names, slice_info),
+                    args=(injectables, sub_proc_names, slice_info, step_info["models"]),
                 )
             )
             tracing.log_runtime(
