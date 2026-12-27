@@ -279,8 +279,12 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
             and inject.get_injectable("num_processes", 1) > 1
         )
     ):
+        targets = sub_controls_df[total_hh_control_col]
+        household_margins.check_original_tables(geographies, targets)
+        # Match the parent intersection used by the balancing loop below.
+        covered = crosswalk_df[parent_geography].isin(parent_controls_df.index)
         household_margins.check_cell_coverage(
-            crosswalk_df, geography, sub_controls_df[total_hh_control_col]
+            crosswalk_df.loc[covered], geography, targets
         )
 
     weights_df = get_weight_table(parent_geography)

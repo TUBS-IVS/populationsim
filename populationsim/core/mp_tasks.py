@@ -712,6 +712,7 @@ def coalesce_pipelines(sub_proc_names, slice_info):
         )
         if margin_tables:
             targets = get_control_table(lowest)[config.setting("total_hh_control")]
+            household_margins.check_original_tables(config.setting("geographies"), targets)
             household_id = config.setting("household_id_col")
             parent_weights = get_weight_table(parent)
             if parent_weights is None and weight_table_name(parent) in omnibus_tables:

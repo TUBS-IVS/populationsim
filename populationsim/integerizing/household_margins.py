@@ -177,6 +177,26 @@ def allocate_households(
     )
 
 
+def check_cell_ids(ids, geography):
+    """Check original IDs before zero-target rows can disappear."""
+    if ids.hasnans or not ids.is_unique:
+        raise ValueError(f"{geography}: expected unique, non-null cell IDs")
+
+
+def check_original_tables(geographies, targets):
+    """An old checkpoint may have discarded ambiguous paths during setup."""
+    from populationsim.core import inject
+
+    lowest = geographies[-1]
+    controls = inject.get_table(f"{lowest}_control_data", None)
+    ids = targets.index if controls is None else pd.Index(controls.to_frame()[lowest])
+    check_cell_ids(ids, lowest)
+    raw = inject.get_table("geo_cross_walk", None)
+    if raw is not None:
+        walk = raw.to_frame()
+        check_hierarchy(walk.loc[walk[lowest].isin(ids)], geographies)
+
+
 def check_hierarchy(crosswalk, geographies):
     """Reject ambiguous paths before aggregation can discard one of the parents."""
     paths = crosswalk[list(geographies)].drop_duplicates()
@@ -206,7 +226,10 @@ def check_parent_rows(weights, parent, geography, household_id):
         if frame is None or frame[keys].isna().any().any():
             raise ValueError(f"{geography}: missing parent donor weights or IDs")
         _counts(frame["integer_weight"], "integer_weight")
-        positive = frame.loc[frame["integer_weight"] > 0]
+        # For a direct split of the seed geography, the donor ID is both a
+        # column and the index name. Only the columns identify the margin.
+        positive = frame.loc[frame["integer_weight"] > 0, keys + ["integer_weight"]]
+        positive = positive.reset_index(drop=True)
         return positive.groupby(keys, observed=True)["integer_weight"].sum()
 
     if not totals(weights).subtract(totals(parent), fill_value=0).eq(0).all():
@@ -230,8 +253,7 @@ def check_coalesced(weights, geography, targets):
 
 def check_cell_coverage(crosswalk, geography, targets):
     """Check all requested cells before splitting the crosswalk into parent areas."""
-    if targets.index.hasnans or not targets.index.is_unique:
-        raise ValueError(f"{geography}: expected unique, non-null cell IDs")
+    check_cell_ids(targets.index, geography)
     _counts(targets, "cell_totals")
     missing = targets.index[(targets > 0) & ~targets.index.isin(crosswalk[geography])]
     if len(missing):

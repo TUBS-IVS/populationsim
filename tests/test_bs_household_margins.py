@@ -509,3 +509,50 @@ def test_resumed_worker_cannot_duplicate_a_parent_donor():
         household_margins.check_parent_rows(
             weights.assign(hh_id=3), parent, "P", "hh_id"
         )
+
+
+def test_seed_parent_with_household_id_index():
+    from populationsim.integerizing import household_margins
+
+    weights = pd.DataFrame({"P": 1, "hh_id": [3, 5], "integer_weight": [1, 1]})
+    parent = weights.set_index("hh_id", drop=False)
+    household_margins.check_parent_rows(weights, parent, "P", "hh_id")
+
+
+def test_duplicate_cell_before_zero_target_filter(settings, monkeypatch):
+    from importlib import import_module
+    from types import SimpleNamespace
+
+    setup = import_module("populationsim.steps.setup_data_structures")
+    settings["geographies"] = ["REGION", "PUMA", "TAZ"]
+    walk = pd.DataFrame({"REGION": 1, "PUMA": 10, "TAZ": [1, 2]})
+    totals = pd.DataFrame({"TAZ": [1, 1, 2], "HHBASE": [0, 1, 1]})
+    monkeypatch.setattr(
+        setup.inject, "get_table", lambda name: SimpleNamespace(to_frame=lambda: walk)
+    )
+    monkeypatch.setattr(setup, "get_control_data_table", lambda g: totals)
+    with pytest.raises(ValueError, match="unique"):
+        setup.build_crosswalk_table()
+
+
+@pytest.mark.parametrize("positive", [False, True])
+@pytest.mark.parametrize("defect", ["missing_parent", "filtered_crosswalk"])
+def test_resumed_step_checks_source_and_parent_coverage(monkeypatch, settings, positive, defect):
+    from tests.test_bs_positive_weight_rows import (
+        Table,
+        _run_sub_balancing,
+        _sub_balancing_problem,
+    )
+
+    problem = _sub_balancing_problem({10: [2, 1, 0, 3, 1, 1], 11: [1, 0, 0, 2, 0, 1]})
+    raw = problem[1].copy()
+    if defect == "missing_parent":
+        problem[3]["TRACT"].drop(11, inplace=True)
+        error = "missing from crosswalk"
+    else:
+        raw = pd.concat([raw, raw.iloc[:1].assign(TRACT=99)])
+        error = "multiple parents"
+    tables = {"geo_cross_walk": Table(raw)}
+    monkeypatch.setattr(step.inject, "get_table", tables.get)
+    with pytest.raises(ValueError, match=error):
+        _run_sub_balancing(monkeypatch, settings, problem, positive)
