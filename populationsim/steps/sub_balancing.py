@@ -7,7 +7,7 @@ import logging
 import pandas as pd
 
 from populationsim.balancing import do_simul_balancing
-from populationsim.integerizing import bs_options
+from populationsim.integerizing import bs_options, household_margins
 from populationsim.integerizing import (
     do_no_integerizing,
     do_simul_integerizing,
@@ -104,6 +104,16 @@ def balance_and_integerize(
     # only care about the control columns
     incidence_df = incidence_df[control_spec.target]
 
+    trace_label = "%s_%s" % (parent_geography, parent_id)
+    enforce = len(sub_geographies) == 1 and bs_options.enforce_household_margins()
+    if enforce:
+        incidence_df = household_margins.align_incidence(
+            incidence_df,
+            parent_weights,
+            sub_controls_df[total_hh_control_col],
+            trace_label,
+        )
+
     # FIXME - any reason not to just drop out any empty zones?
     empty_sub_zones = sub_controls_df[total_hh_control_col] == 0
     if empty_sub_zones.any():
@@ -113,12 +123,22 @@ def balance_and_integerize(
         )
         sub_controls_df = sub_controls_df[~empty_sub_zones]
 
+    if enforce and sub_controls_df.empty:
+        # align_incidence verified zero parent supply before dropping empty cells.
+        result = household_margins.empty_result(
+            parent_weights, sub_controls_df.index, sub_geography, trace_label
+        )
+        result[parent_geography] = parent_id
+        return result
+
     # standard names for sub_control zone columns in controls and weights
     sub_control_zone_names = [
         "%s_%s" % (sub_geography, z) for z in sub_controls_df.index
     ]
     sub_control_zones = pd.Series(sub_control_zone_names, index=sub_controls_df.index)
 
+    if enforce and not sub_control_zones.is_unique:
+        raise ValueError(f"{trace_label}: cell labels must be unique")
     balanced_sub_zone_weights, status = do_simul_balancing(
         incidence_df=incidence_df,
         parent_weights=parent_weights,
@@ -131,14 +151,13 @@ def balance_and_integerize(
         sub_control_zones=sub_control_zones,
         use_numba=use_numba,
         numba_precision=numba_precision,
+        capture_support=enforce,
     )
 
     logger.debug(
         "%s %s converged %s iter %s"
         % (parent_geography, parent_id, status["converged"], status["iter"])
     )
-
-    trace_label = "%s_%s" % (parent_geography, parent_id)
 
     # fork: the controlled rounding is only read by the simultaneous integerizer
     bs_options.check_rounding_applies(
@@ -155,7 +174,7 @@ def balance_and_integerize(
         integerizer = do_sequential_integerizing
         int_method = "sequential_integerizing"
 
-    integerized_sub_zone_weights_df = integerizer(
+    integerizer_args = dict(
         trace_label=trace_label,
         incidence_df=incidence_df,
         sub_weights=balanced_sub_zone_weights,
@@ -165,6 +184,18 @@ def balance_and_integerize(
         sub_geography=sub_geography,
         sub_control_zones=sub_control_zones,
     )
+    if enforce:
+        try:
+            integerized_sub_zone_weights_df = household_margins.integerize_with_margins(
+                integerizer,
+                parent_weights,
+                status.get("initial_support"),
+                **integerizer_args,
+            )
+        except (ValueError, RuntimeError) as error:
+            raise type(error)(f"{trace_label}: {error}") from error
+    else:
+        integerized_sub_zone_weights_df = integerizer(**integerizer_args)
 
     assert isinstance(
         integerized_sub_zone_weights_df, pd.DataFrame
@@ -352,12 +383,16 @@ def sub_balancing(settings, crosswalk, control_spec, incidence_table):
 
     if positive_only:
         integer_weights_df = positive_weight_rows.concat_kept(integer_weights_list)
+        stored_zones = sub_controls_df.index
+        if len(sub_geographies) == 1 and bs_options.enforce_household_margins():
+            # balance_and_integerize omits zones with a zero household target.
+            stored_zones = stored_zones[sub_controls_df[total_hh_control_col] != 0]
         dense_keys = positive_weight_rows.dense_zone_keys(
             crosswalk_df,
             geography,
             parent_geography,
             seed_geography,
-            sub_controls_df.index,
+            stored_zones,
             parent_controls_df.index,
         )
         positive_weight_rows.log_row_tally(

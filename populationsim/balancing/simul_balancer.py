@@ -104,7 +104,7 @@ class SimultaneousListBalancer:
             )
         self.numba_precision = numba_precision
 
-    def balance(self):
+    def balance(self, capture_support=False):
 
         assert len(self.incidence_table.columns) == len(self.controls.index)
         assert len(self.weights.index) == len(self.incidence_table.index)
@@ -169,6 +169,14 @@ class SimultaneousListBalancer:
         sub_weights = (
             self.weights[self.sub_control_zones].values.astype("float").transpose()
         )
+        if capture_support:
+            # The kernel can mutate its input. Only initially positive edges
+            # may be reopened after a weight has decayed to zero.
+            initial_support = pd.DataFrame(
+                sub_weights.T > 0,
+                index=self.weights.index,
+                columns=self.sub_control_zones.tolist(),
+            ).reindex(self.positive_weight_rows.index, fill_value=False)
 
         max_iterations = (
             setting("MAX_BALANCE_ITERATIONS_SIMULTANEOUS", DEFAULT_MAX_ITERATIONS) // 10
@@ -201,9 +209,12 @@ class SimultaneousListBalancer:
             columns=self.sub_control_zones.tolist(),
         )
         self.sub_zone_weights = self.sub_zone_weights.reindex(
-            self.positive_weight_rows.index
+            self.positive_weight_rows.index, fill_value=0.0
         )
-        self.sub_zone_weights.fillna(value=0.0, inplace=True)
+        if capture_support:
+            status["initial_support"] = initial_support
+        else:
+            self.sub_zone_weights.fillna(value=0.0, inplace=True)
 
         # series mapping zone_id to column names
         self.sub_zone_ids = self.sub_control_zones.index.values

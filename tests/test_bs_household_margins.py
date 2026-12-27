@@ -1,0 +1,350 @@
+# PopulationSim
+# See full license in LICENSE.txt.
+"""Preserve household counts in each cell and for each selected donor."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from populationsim.balancing import simul_balancer
+from populationsim.core import config
+from populationsim.integerizing import bs_options, controlled_search, path_record
+from populationsim.integerizing.household_margins import allocate_households
+from populationsim.steps import sub_balancing as step
+from tests.settings_isolation import patch_settings
+
+SETTING = "INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS"
+
+
+def test_floor_excess_needs_reopened_edge():
+    weights = np.array([[1.0, 1.0], [0.0, 0.0]])
+    totals = np.array([1, 1])
+    allowed = np.ones_like(weights, dtype=bool)
+    x, stats = allocate_households(weights, totals, totals, allowed)
+    assert x.sum(1).tolist() == x.sum(0).tolist() == [1, 1]
+    assert stats["reopened_units"] == stats["withdrawn_units"] == 1
+
+    allowed[1, :] = False
+    with pytest.raises(ValueError, match="shortfall=1"):
+        allocate_households(weights, totals, totals, allowed)
+
+
+def test_positive_edges_and_fractional_costs():
+    weights = np.array([[1.1, 0.9], [0.9, 0.1]])
+    x, stats = allocate_households(weights, [2, 1], [2, 1], weights > 0)
+    assert x.tolist() == [[1, 1], [1, 0]]
+    assert stats["path"] == "ceil"
+
+    weights = np.array([[2.0, 0.0], [0.1, 1.0]])
+    x, stats = allocate_households(weights, [1, 3], [3, 1], np.ones((2, 2), bool))
+    assert x.tolist() == [[1, 0], [2, 1]]
+    assert stats["path"] == "expanded"
+    assert stats["reopened_units"] == 0
+
+
+def test_reopening_has_priority_over_distance():
+    weights = np.array([[1, 0.01, 0], [0, 1, 0.01], [0, 0, 0]])
+    allowed = np.ones_like(weights, dtype=bool)
+    allowed[2, 1:] = False
+    x, stats = allocate_households(weights, [1] * 3, [1] * 3, allowed)
+    assert x.tolist() == [[0, 1, 0], [0, 0, 1], [1, 0, 0]]
+    assert stats["reopened_units"] == 1
+
+
+def test_unequal_margins_fail():
+    with pytest.raises(ValueError, match="shortfall=2"):
+        allocate_households([[1]], [3], [1], [[True]])
+
+
+@pytest.mark.parametrize(
+    "weight,cell,donor,allowed",
+    [
+        (-1, 1, 1, True),
+        (np.inf, 1, 1, True),
+        (np.nan, 1, 1, True),
+        (1, 0.5, 0.5, True),
+        (1, -1, -1, True),
+        (1, 1, 1, np.nan),
+        (1, 2**63, 2**63, True),
+        (1, 10**14, 10**14, True),
+    ],
+)
+def test_invalid_input_fails(weight, cell, donor, allowed):
+    with pytest.raises(ValueError):
+        allocate_households([[weight]], [cell], [donor], [[allowed]])
+
+
+@pytest.fixture
+def settings(monkeypatch, tmp_path):
+    values = patch_settings(
+        monkeypatch,
+        {
+            "INTEGERIZER_ROUNDING": "controlled",
+            "SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS": False,
+            "INTEGERIZER_PATH_RECORD": True,
+            SETTING: True,
+        },
+    )
+    monkeypatch.setattr(
+        config,
+        "build_output_file_path",
+        lambda name, use_prefix=None: str(tmp_path / name),
+    )
+    bs_options.reset_for_tests()
+    path_record.reset_for_tests()
+    yield values
+    bs_options.reset_for_tests()
+    path_record.reset_for_tests()
+
+
+def _problem(donors=(1, 1), cells=(1, 1)):
+    ids = pd.Index([30, 10, 20][: len(donors)], name="hh_id")
+    zones = [8, 4, 6][: len(cells)]
+    return dict(
+        incidence_df=pd.DataFrame({"hh": 1, "person": 1}, index=ids),
+        parent_weights=pd.Series(donors, index=ids),
+        sub_controls_df=pd.DataFrame({"hh": cells, "person": cells}, index=zones),
+        control_spec=pd.DataFrame(
+            {
+                "target": ["hh", "person"],
+                "importance": [10000, 10],
+                "geography": "Z",
+            }
+        ),
+        total_hh_control_col="hh",
+        parent_geography="P",
+        parent_id=42,
+        sub_geographies=["Z"],
+        crosswalk_df=pd.DataFrame({"P": 42, "Z": zones}),
+        use_numba=False,
+        numba_precision="float64",
+    )
+
+
+def _balance_to(monkeypatch, weights):
+    """Reproduce a final iterate, including an in-place change of its input."""
+
+    def kernel(*args):
+        initial = args[8]
+        initial[:] = weights
+        return initial, np.ones_like(args[11]), (True, 1, 0, 0)
+
+    monkeypatch.setattr(simul_balancer, "np_simul_balancer_py", kernel)
+
+
+def _report(tmp_path):
+    rows = pd.read_csv(tmp_path / "household_margins.csv")
+    assert len(rows) == 1
+    row = rows.iloc[0]
+    assert row.trace_label == "P_42" and row.geography == "Z"
+    assert row.cell_diff == row.donor_diff == 0
+    assert row.elapsed_s >= 0
+    return row
+
+
+def test_valid_result_unchanged(settings, tmp_path):
+    problem = _problem(donors=(2, 1), cells=(1, 2))
+    del settings[SETTING]
+    original = step.balance_and_integerize(**problem)
+    assert not (tmp_path / "household_margins.csv").exists()
+    settings[SETTING] = True
+    checked = step.balance_and_integerize(**problem)
+    pd.testing.assert_frame_equal(checked, original, check_exact=True)
+    assert _report(tmp_path).path == "unchanged"
+
+
+def test_parent_counts_not_only_cell_totals(monkeypatch, settings, tmp_path):
+    _balance_to(monkeypatch, [[0.3, 1.7], [0.2, 0.8]])
+    problem = _problem(donors=(2, 1), cells=(2, 1))
+    settings[SETTING] = False
+    original = step.balance_and_integerize(**problem)
+    assert original.groupby("Z", sort=False).integer_weight.sum().tolist() == [2, 1]
+    assert original.groupby("hh_id").integer_weight.sum().to_dict() != {30: 2, 10: 1}
+    settings[SETTING] = True
+    result = step.balance_and_integerize(**problem)
+    assert result.integer_weight.tolist() == [1, 1, 1, 0]
+    assert result.balanced_weight.tolist() == [0.3, 1.7, 0.2, 0.8]
+    assert _report(tmp_path).trigger == "mismatch"
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_zero_target_and_sparse_output(monkeypatch, settings, tmp_path, fast):
+    settings.update(STORE_POSITIVE_WEIGHT_ROWS_ONLY=True, FAST_PATHS=fast)
+    _balance_to(monkeypatch, [[1, 1], [0, 0]])
+    problem = _problem(donors=(1, 0, 1), cells=(1, 0, 1))
+    result = step.balance_and_integerize(**problem)
+    assert result.groupby("Z").integer_weight.sum().to_dict() == {8: 1, 6: 1}
+    assert result.groupby("hh_id").integer_weight.sum().to_dict() == {30: 1, 20: 1}
+    assert result.index.tolist()[:2] == [0, 2]
+    assert result.balanced_weight.tolist() == [1, 1, 0]
+    row = _report(tmp_path)
+    assert row.path == "reopened" and row.trigger == "floor_excess"
+    assert row.cell_floor_excess == row.withdrawn_units == row.reopened_units == 1
+    paths = pd.read_csv(tmp_path / "integerizer_paths.csv")
+    assert paths.row_type.tolist() == ["outcome"]
+    assert paths.outcome.tolist() == ["simultaneous"]
+
+
+def test_donor_order_and_cell_labels(monkeypatch, settings, tmp_path):
+    problem = _problem(donors=(2, 1), cells=(1, 2))
+    problem["incidence_df"] = problem["incidence_df"].iloc[::-1]
+    _balance_to(monkeypatch, [[2, 1], [0, 0]])
+    balance = step.do_simul_balancing
+
+    def shuffled(**kwargs):
+        weights, status = balance(**kwargs)
+        return weights.iloc[::-1, ::-1], status
+
+    monkeypatch.setattr(step, "do_simul_balancing", shuffled)
+    result = step.balance_and_integerize(**problem)
+    assert result.hh_id.tolist() == [30, 10, 30, 10]
+    assert result.Z.tolist() == [8, 8, 4, 4]
+    assert result.balanced_weight.tolist() == [2, 1, 0, 0]
+    assert result.groupby("hh_id").integer_weight.sum().to_dict() == {30: 2, 10: 1}
+    assert _report(tmp_path).reopened_units == 2
+
+
+@pytest.mark.parametrize("key", ["parent_weights", "incidence_df", "sub_controls_df"])
+def test_duplicate_ids_rejected(settings, key):
+    problem = _problem()
+    problem[key].index = pd.Index([8, 8], name=problem[key].index.name)
+    with pytest.raises(ValueError, match="P_42.*unique"):
+        step.balance_and_integerize(**problem)
+
+
+def test_unequal_margins_name_the_area(settings):
+    with pytest.raises(ValueError, match="P_42.*shortfall=1"):
+        step.balance_and_integerize(**_problem(donors=(2, 1)))
+
+
+def test_solver_failure_does_not_reopen_edges(monkeypatch, settings):
+    _balance_to(monkeypatch, [[1, 1], [0, 0]])
+    monkeypatch.setattr(
+        controlled_search, "_min_cost_flow", lambda *args: ("BAD_RESULT", None)
+    )
+    with pytest.raises(RuntimeError, match="P_42.*ceil.*BAD_RESULT"):
+        step.balance_and_integerize(**_problem())
+
+
+def test_only_last_level(monkeypatch, settings, tmp_path):
+    problem = _problem()
+    problem["sub_geographies"].append("child")
+    _balance_to(monkeypatch, [[1, 1], [0, 0]])
+    result = step.balance_and_integerize(**problem)
+    assert result.groupby("Z").integer_weight.sum().to_dict() == {8: 2, 4: 1}
+    assert not (tmp_path / "household_margins.csv").exists()
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        (SETTING, "true"),
+        ("INTEGERIZER_ROUNDING", "round"),
+        ("SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS", True),
+        ("USE_CVXPY", True),
+    ],
+)
+def test_incompatible_options_refused(settings, key, value):
+    settings[key] = value
+    with pytest.raises(ValueError, match=key):
+        step.balance_and_integerize(**_problem())
+
+
+def test_sparse_step_counts_zero_targets(monkeypatch, settings, tmp_path):
+    from tests.test_bs_positive_weight_rows import (
+        _run_sub_balancing,
+        _sub_balancing_problem,
+    )
+
+    problem = _sub_balancing_problem({10: [2, 1, 0, 3, 1, 1], 11: [1, 0, 0, 2, 0, 1]})
+    controls = problem[3]["TAZ"]
+    controls.loc[1] = [8, 3]
+    controls.loc[2] = [0, 0]
+    added = _run_sub_balancing(monkeypatch, settings, problem, True)
+    result = added["TAZ_weights_sparse"]
+    assert result.groupby("TAZ").integer_weight.sum().to_dict() == {1: 8, 3: 4}
+    assert result.groupby("hh_id").integer_weight.sum().to_dict() == {
+        1: 3,
+        2: 1,
+        4: 5,
+        5: 1,
+        6: 2,
+    }
+    report = pd.read_csv(tmp_path / "household_margins.csv")
+    assert report.trace_label.tolist() == ["TRACT_10", "TRACT_11"]
+    assert (report[["cell_diff", "donor_diff"]] == 0).all().all()
+
+
+def test_repair_ties_follow_ids_not_input_order(monkeypatch, settings):
+    _balance_to(monkeypatch, [[1, 1], [0, 0]])
+    problem = _problem()
+    before = step.balance_and_integerize(**problem)
+    problem["parent_weights"] = problem["parent_weights"].iloc[::-1]
+    after = step.balance_and_integerize(**problem)
+    assert after.hh_id.tolist() == [10, 30, 10, 30]
+    keys = ["Z", "hh_id"]
+    pd.testing.assert_series_equal(
+        before.set_index(keys).integer_weight.sort_index(),
+        after.set_index(keys).integer_weight.sort_index(),
+    )
+
+
+def test_no_supply_and_no_cells(settings, tmp_path):
+    settings["STORE_POSITIVE_WEIGHT_ROWS_ONLY"] = True
+    result = step.balance_and_integerize(**_problem(donors=(0, 0), cells=()))
+    assert result.empty
+    assert result.columns.tolist() == [
+        "hh_id",
+        "Z",
+        "balanced_weight",
+        "integer_weight",
+        "P",
+    ]
+    assert _report(tmp_path).trigger == "empty"
+
+
+def test_balancer_nan_is_not_an_allowed_zero(monkeypatch, settings):
+    _balance_to(monkeypatch, [[1, 1], [np.nan, 0]])
+    with pytest.raises(ValueError, match="P_42.*finite"):
+        step.balance_and_integerize(**_problem())
+
+
+def test_positive_but_forbidden_edge_stays_closed():
+    x, stats = allocate_households(
+        [[1, 0], [0, 1]], [1, 1], [1, 1], [[False, True], [True, True]]
+    )
+    assert x.tolist() == [[0, 1], [1, 0]]
+    assert stats["reopened_units"] == 2
+
+
+@pytest.mark.parametrize("bad_support", ["missing", "extra_donor", "blocked"])
+def test_unknown_or_blocked_support_is_never_assumed(
+    monkeypatch, settings, bad_support
+):
+    _balance_to(monkeypatch, [[1, 1], [0, 0]])
+    balance = step.do_simul_balancing
+
+    def restrict(**kwargs):
+        weights, status = balance(**kwargs)
+        if bad_support == "missing":
+            del status["initial_support"]
+        elif bad_support == "extra_donor":
+            status["initial_support"].loc[999] = True
+        else:
+            status["initial_support"]["Z_4"] = False
+        return weights, status
+
+    monkeypatch.setattr(step, "do_simul_balancing", restrict)
+    reason = "shortfall=1" if bad_support == "blocked" else "support"
+    with pytest.raises(ValueError, match=f"P_42.*{reason}"):
+        step.balance_and_integerize(**_problem())
+
+
+def test_cost_overflow_on_reopening():
+    with pytest.raises(ValueError, match="cost overflow"):
+        allocate_households([[0]], [10**7], [10**7], [[True]])
+
+
+def test_zero_supply():
+    x, stats = allocate_households([[0, 0]], [0], [0, 0], [[False, False]])
+    assert x.tolist() == [[0, 0]] and stats["path"] == "empty"
