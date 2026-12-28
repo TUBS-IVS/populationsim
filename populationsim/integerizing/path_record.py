@@ -42,6 +42,21 @@ from populationsim.integerizing import bs_options
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "integerizer_paths.csv"
+MARGINS_FILE_NAME = "household_margins.csv"
+MARGINS_COLUMNS = (
+    "geography",
+    "trace_label",
+    "zones",
+    "trigger",
+    "path",
+    "cell_floor_excess",
+    "donor_floor_excess",
+    "cell_diff",
+    "donor_diff",
+    "withdrawn_units",
+    "reopened_units",
+    "elapsed_s",
+)
 COLUMNS = (
     "row_type",
     "kind",
@@ -109,13 +124,27 @@ def _append(row):
     if not _logged:
         _logged = True
         logger.info("integerizer path record: appending to %s", path)
-    columns = _columns()
+    _write_row(path, _columns(), row)
+
+
+def _write_row(path, columns, row):
     write_header = not os.path.exists(path) or os.path.getsize(path) == 0
     with open(path, "a", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns, lineterminator="\n")
         if write_header:
             writer.writeheader()
         writer.writerow({c: ("" if row.get(c) is None else row[c]) for c in columns})
+
+
+def record_household_margins(geography, trace_label, zones, stats):
+    """Keep the original solver-path file schema and one outcome per parent."""
+    if not bs_options.path_record_enabled():
+        return
+    check_usable()
+    path = config.build_output_file_path(MARGINS_FILE_NAME, use_prefix=None)
+    row = dict(stats, geography=geography, trace_label=trace_label, zones=zones)
+    row["elapsed_s"] = _fmt_seconds(stats["elapsed_s"])
+    _write_row(path, MARGINS_COLUMNS, row)
 
 
 def _columns():

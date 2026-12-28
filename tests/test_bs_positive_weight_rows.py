@@ -861,7 +861,7 @@ if __name__ == "__main__":
 """
 
 
-def _run_mp_example(tmp_path, name, positive_only):
+def _run_mp_example(tmp_path, name, positive_only, **overrides):
     import os
     import subprocess
     import sys
@@ -872,7 +872,7 @@ def _run_mp_example(tmp_path, name, positive_only):
     configs_tmp = out_dir / "_configs_override"
     configs_tmp.mkdir(parents=True)
     (configs_tmp / "settings.yaml").write_text(
-        yaml.safe_dump({"inherit_settings": True, SETTING: positive_only})
+        yaml.safe_dump({"inherit_settings": True, SETTING: positive_only, **overrides})
     )
     runner = out_dir / "run_mp.py"
     runner.write_text(_MP_RUNNER)

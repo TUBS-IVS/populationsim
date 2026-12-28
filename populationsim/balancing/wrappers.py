@@ -135,6 +135,7 @@ def do_simul_balancing(
     sub_control_zones,
     use_numba,
     numba_precision,
+    capture_support=False,
 ):
     """
 
@@ -159,6 +160,8 @@ def do_simul_balancing(
     sub_control_zones : pandas.Series
         index is zone id and value is zone label (e.g. TAZ_101)
         for use in sub_controls_df column names
+    capture_support : bool
+        Return the initial donor-by-zone support in the status dictionary.
 
     Returns
     -------
@@ -201,6 +204,6 @@ def do_simul_balancing(
         fast_paths=fast_paths(),
     )
 
-    status = balancer.balance()
+    status = balancer.balance(capture_support=capture_support)
 
     return balancer.sub_zone_weights, status

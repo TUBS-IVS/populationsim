@@ -44,6 +44,7 @@ SEARCH_MAX_SWEEPS_NAME = "INTEGERIZER_SEARCH_MAX_SWEEPS"
 SEARCH_SHORTLIST_NAME = "INTEGERIZER_SEARCH_SHORTLIST"
 DEFAULT_SEARCH_MAX_SWEEPS = 200
 DEFAULT_SEARCH_SHORTLIST = 24
+HOUSEHOLD_MARGINS_NAME = "INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS"
 
 _logged = False
 
@@ -279,6 +280,25 @@ def keep_fractional_sample_weights():
 def path_record_enabled():
     """``INTEGERIZER_PATH_RECORD`` (default False)."""
     return _flag("INTEGERIZER_PATH_RECORD")
+
+
+def enforce_household_margins():
+    """Require exact household counts on the last simultaneous level only."""
+    if not _flag(HOUSEHOLD_MARGINS_NAME):
+        return False
+    if resolve_rounding_mode(config.setting("USE_CVXPY", False)) != "controlled":
+        raise ValueError(
+            f"{HOUSEHOLD_MARGINS_NAME} requires INTEGERIZER_ROUNDING=controlled"
+        )
+    check_rounding_applies(
+        config.setting("NO_INTEGERIZATION_EVER", False),
+        config.setting("USE_SIMUL_INTEGERIZER", True),
+    )
+    if config.setting("SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS", True):
+        raise ValueError(
+            f"{HOUSEHOLD_MARGINS_NAME} requires SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS=false"
+        )
+    return True
 
 
 def call_rng(kind, trace_label):

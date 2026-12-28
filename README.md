@@ -60,6 +60,7 @@ place is counted in the path record (`row_shortfall`, `zone_shortfall`, `hh_unre
 | Setting | Default | Meaning |
 |---|---|---|
 | `INTEGERIZER_ROUNDING` | `round` | `round` (upstream) or `controlled`; `controlled` needs the OR-Tools integerizer (`USE_CVXPY: false`) and the simultaneous integerizer (`USE_SIMUL_INTEGERIZER: true`, `NO_INTEGERIZATION_EVER: false`); a run that cannot use it is refused instead of rounding as upstream |
+| `INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS` | `false` | Preserve cell counts and the multiplicity of each parent weight row on the last sub-geography. Requires `controlled` and `SUB_BALANCE_WITH_FLOAT_SEED_WEIGHTS: false`. |
 | `INTEGERIZER_CONTROLLED_METHOD` | `search` | `search` or `lp` |
 | `INTEGERIZER_SEARCH_MAX_SWEEPS` | `200` | `search`: sweeps over all zone pairs at most (integer, 1 to 1,000,000) |
 | `INTEGERIZER_SEARCH_SHORTLIST` | `24` | `search`: swap candidates priced per zone and zone pair (integer, 1 to 100,000) |
@@ -116,6 +117,73 @@ place is counted in the path record (`row_shortfall`, `zone_shortfall`, `hh_unre
 
 In controlled mode `build_s` and `solve_s` are the network start and the swap search (`search`), or the LP
 assembly and the LP solves with the repair (`lp`).
+
+### Exact household counts on the last level
+
+With `INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS: true`, each cell must receive its household
+target and each parent row must occur exactly as often as its integer weight. An excess of
+whole units in either direction goes directly to a simultaneous min-cost flow. Otherwise
+the usual controlled result is kept if both margins match and every placement uses an
+initially allowed, still positive weight. A failed check starts the flow from the original
+balanced weights. The flow result goes straight to the usual dense or sparse output.
+The initial controlled solver retains its usual sequential fallback. The same margin
+checks apply to that result. Unequal totals, ambiguous cell assignments, invalid inputs,
+repair solver errors and insufficient allowed capacity stop the run.
+
+When enabling the option on an existing run, resume **before the last
+`sub_balancing` step** or start a fresh run. Rebuild setup as well if the inputs
+or geography assignments changed. Restarting at ordinary unsliced expansion checks
+stored counts but cannot repair them or reconstruct the initial support.
+Resuming after expansion skips these checks. The option applies to the last
+sub-geography allocation, outside any later repopulation append or replace steps.
+
+The example merges both weight tables before ordinary expansion. For a
+separate parallel expansion with `slice.except: true`, partition the lowest
+sparse weight table (for example `TAZ_weights_sparse`) in `slice.tables` so
+each worker expands only its own rows. Include `expanded_household_ids` in
+`slice.coalesce`. Mirroring the input duplicates households, while mirroring
+the output drops other workers. The check compares the merged expansion with
+the original cell controls. Repopulation uses its own changing controls and
+is outside this check.
+
+Each donor represents one parent weight row. With `GROUP_BY_INCIDENCE_SIGNATURE: true`,
+that row represents a group of households. The later `expand_households` step draws
+individual household IDs within each group. A change in draw order can change how often
+each household is selected, even when `donor_diff` is zero. Check individual household
+IDs and their multiplicities separately after expansion.
+
+To solve one area independently, put cells in rows and donors in columns, with the same
+ID order on each corresponding axis. The pipeline sorts by ID for the flow and restores
+the original order afterwards. Use the actual positive support before the first balancing
+iteration. Donors with zero parent weight and any other excluded combinations stay closed.
+
+```python
+import numpy as np
+from populationsim.integerizing.household_margins import allocate_households
+
+initial = np.array([[0.5, 0.5], [0.5, 0.5]])
+balanced = np.array([[1.0, 1.0], [0.0, 0.0]])
+x, stats = allocate_households(balanced, np.array([1, 1]), np.array([1, 1]), initial > 0)
+assert x.sum(axis=1).tolist() == x.sum(axis=0).tolist() == [1, 1]
+assert stats["reopened_units"] == 1
+```
+
+The flow first caps each positive edge at its ceiling (`ceil`), then allows larger
+allocations on positive edges (`expanded`), then admits initially allowed zeros
+(`reopened`). Each expansion requires a maximum-flow shortfall. In the first feasible
+network it minimizes units on reopened edges, then total absolute deviation from the
+balanced weights. Marginal costs are rounded to millionths.
+
+With `INTEGERIZER_PATH_RECORD: true`, `output/household_margins.csv` records one row per
+last-level parent. Join it to the outcome in `integerizer_paths.csv` by `geography` and
+`trace_label`. A direct flow has a `simultaneous` outcome and no search or LP call.
+`trigger` is `valid`, `floor_excess`, `mismatch` or `empty`. The `path` is `unchanged`,
+one of the three flow stages or `empty`. The two `*_floor_excess` fields sum positive
+excesses before rounding. `cell_diff` sums absolute differences from the cell targets.
+`donor_diff` sums absolute differences from the integer weights of the parent rows
+before expansion. `withdrawn_units` counts reductions below the original floors and
+`reopened_units` counts placements on balanced zeros. `zones` excludes zero-target cells
+and `elapsed_s` measures integerization and checking in seconds.
 
 ### Run time and memory (`STORE_POSITIVE_WEIGHT_ROWS_ONLY`, `FAST_PATHS`)
 

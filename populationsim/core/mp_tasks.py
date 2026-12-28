@@ -602,7 +602,7 @@ def apportion_pipeline(sub_proc_names, step_info):
             pipeline_store[pipeline.CHECKPOINT_TABLE_NAME] = checkpoints_df
 
 
-def coalesce_pipelines(sub_proc_names, slice_info):
+def coalesce_pipelines(sub_proc_names, slice_info, models=None):
     """
     Coalesce the data in the sub_processes apportioned pipelines back into a single pipeline
 
@@ -693,6 +693,44 @@ def coalesce_pipelines(sub_proc_names, slice_info):
     # open pipeline, preserving existing checkpoints (so resume_after will work for prior steps)
     pipeline.open_pipeline("_")
 
+    # Keep the original table before worker slices can replace it. A resumed
+    # run may have skipped setup with different integerizer settings.
+    from populationsim.core.helper import (
+        get_control_table,
+        get_weight_table,
+        weight_table_name,
+    )
+    from populationsim.integerizing import bs_options, household_margins
+
+    margin_tables = set()
+    stage = None
+    if bs_options.enforce_household_margins():
+        parent, lowest = config.setting("geographies")[-2:]
+        # Direct callers without a step description retain table-based checks.
+        stage = "weights" if models is None else household_margins.merge_stage(models, lowest)
+        if stage and lowest != config.setting("seed_geography"):
+            margin_tables = household_margins.margin_tables(
+                omnibus_tables, tables, lowest, pipeline.checkpointed_tables()
+            )
+            if models is not None and not margin_tables:
+                raise ValueError(f"{lowest}: missing household weight tables at merge")
+        if margin_tables:
+            targets = get_control_table(lowest)[config.setting("total_hh_control")]
+            assignments = household_margins.check_original_tables(
+                config.setting("geographies"), targets
+            )
+            household_id = config.setting("household_id_col")
+            redraw = models is None or household_margins.redraws_parent(
+                models, parent, config.setting("seed_geography")
+            )
+            parent_weights = household_margins.parent_for_merge(
+                get_weight_table(parent),
+                omnibus_tables.get(weight_table_name(parent)),
+                parent,
+                preserve_by=None if redraw else household_id,
+                mirrored=mirrored_tables.get(weight_table_name(parent)),
+            )
+
     # - add mirrored tables to pipeline
     for table_name in mirrored_tables:
         df = mirrored_tables[table_name]
@@ -706,6 +744,16 @@ def coalesce_pipelines(sub_proc_names, slice_info):
         info(f"adding omnibus table {table_name} {df.shape}")
         pipeline.replace_table(table_name, df)
         coalesced_tables[table_name] = df
+
+    for table_name in margin_tables:
+        df = coalesced_tables.get(table_name, mirrored_tables.get(table_name))
+        household_margins.check_coalesced(df, lowest, targets)
+        household_margins.check_parent_rows(df, parent_weights, parent, household_id)
+        household_margins.check_assignments(df, lowest, assignments)
+    if margin_tables and stage == "expanded":
+        name = "expanded_household_ids"
+        expanded = coalesced_tables.get(name, mirrored_tables.get(name))
+        household_margins.check_expanded(expanded, lowest, targets)
 
     # fork: one rate line per coalesced positive-row weight table (no-op unless
     # STORE_POSITIVE_WEIGHT_ROWS_ONLY); after the loop, so the crosswalk it reads is
@@ -963,7 +1011,7 @@ def mp_apportion_pipeline(injectables, sub_proc_names, step_info):
         raise e
 
 
-def mp_coalesce_pipelines(injectables, sub_proc_names, slice_info):
+def mp_coalesce_pipelines(injectables, sub_proc_names, slice_info, models):
     """
     mp entry point for coalesce_pipeline
 
@@ -980,7 +1028,7 @@ def mp_coalesce_pipelines(injectables, sub_proc_names, slice_info):
     setup_injectables_and_logging(injectables)
 
     try:
-        coalesce_pipelines(sub_proc_names, slice_info)
+        coalesce_pipelines(sub_proc_names, slice_info, models)
     except Exception as e:
         exception(
             f"{type(e).__name__} exception caught in coalesce_pipelines: {str(e)}"
@@ -1383,7 +1431,7 @@ def run_multiprocess(injectables):
                 multiprocessing.Process(
                     target=mp_coalesce_pipelines,
                     name="%s_coalesce" % step_name,
-                    args=(injectables, sub_proc_names, slice_info),
+                    args=(injectables, sub_proc_names, slice_info, step_info["models"]),
                 )
             )
             tracing.log_runtime(

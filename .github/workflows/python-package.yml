@@ -36,4 +36,8 @@ jobs:
       uses: astral-sh/ruff-action@v3
 
     - name: Run tests
+      # AVX-512 can move a weight across an integer boundary in the grouped
+      # example. Match the exact household assignments in expanded.parquet.
+      env:
+        NPY_DISABLE_CPU_FEATURES: AVX512F,AVX512_SKX,AVX512_CLX,AVX512_CNL,AVX512_ICL
       run: uv run pytest

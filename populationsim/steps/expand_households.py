@@ -7,7 +7,8 @@ import pandas as pd
 import numpy as np
 
 from populationsim.core import bs_run_options, pipeline, inject, config
-from populationsim.core.helper import get_weight_table
+from populationsim.core.helper import get_control_table, get_weight_table
+from populationsim.integerizing import bs_options, household_margins
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +231,7 @@ def expand_households():
     Creates pipeline table expanded_household_ids
     """
 
+    enforce = bs_options.enforce_household_margins()
     if config.setting("NO_INTEGERIZATION_EVER", False):
         logger.warning("skipping expand_households: NO_INTEGERIZATION_EVER")
         inject.add_table("expanded_household_ids", pd.DataFrame())
@@ -245,12 +247,39 @@ def expand_households():
     geography_cols = geographies[geographies.index(seed_geography) :]
 
     weights = get_weight_table(low_geography, sparse=True)
+    append = inject.get_step_arg("append", False)
+    replace = inject.get_step_arg("replace", False)
+    # A restart can skip sub_balancing altogether. Check the actual expansion
+    # input before drawing individual households from the incidence groups.
+    if (
+        low_geography != seed_geography
+        and not (append or replace)
+        and enforce
+        and not (
+            inject.get_injectable("is_sub_task", False)
+            and inject.get_injectable("num_processes", 1) > 1
+        )
+    ):
+        parent = geographies[-2]
+        targets = get_control_table(low_geography)[config.setting("total_hh_control")]
+        assignments = household_margins.check_original_tables(geographies, targets)
+        household_margins.check_coalesced(weights, low_geography, targets)
+        household_margins.check_parent_rows(
+            weights, get_weight_table(parent), parent, household_id_col
+        )
+        household_margins.check_assignments(weights, low_geography, assignments)
+
     weights = weights[geography_cols + [household_id_col, "integer_weight"]]
 
     # - expand weights table by integer_weight, so there is one row per desired hh
-    weight_cols = weights.columns.values
-    weights_np = np.repeat(weights.values, weights.integer_weight.values, axis=0)
-    expanded_weights = pd.DataFrame(data=weights_np, columns=weight_cols)
+    if enforce and weights.values.dtype.kind == "f":
+        # Mixed numeric columns would round large integer IDs through float64.
+        positions = np.repeat(np.arange(len(weights)), weights.integer_weight.values)
+        expanded_weights = weights.iloc[positions].reset_index(drop=True)
+    else:
+        weight_cols = weights.columns.values
+        weights_np = np.repeat(weights.values, weights.integer_weight.values, axis=0)
+        expanded_weights = pd.DataFrame(data=weights_np, columns=weight_cols)
 
     if config.setting("GROUP_BY_INCIDENCE_SIGNATURE"):
 
@@ -309,8 +338,6 @@ def expand_households():
         del expanded_weights["group_id"]
         del expanded_weights["integer_weight"]
 
-    append = inject.get_step_arg("append", False)
-    replace = inject.get_step_arg("replace", False)
     assert not (
         append and replace
     ), "can't specify both append and replace for expand_households"
