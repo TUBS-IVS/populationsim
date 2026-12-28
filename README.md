@@ -7,7 +7,7 @@ PopulationSim
 ## TUBS-IVS fork
 
 This is a fork of upstream PopulationSim, based on tag `v0.10.0` (branch `bs/main`, package
-version `0.10.0+bs.2`). It is **not an upstream release**. It adds opt-in settings:
+version `0.10.0+bs.4`). It is **not an upstream release**. It adds opt-in settings:
 
 - `KEEP_FRACTIONAL_SAMPLE_WEIGHTS` (bool, default `false`): keep the summed survey weight of a seed group fractional instead of the int64 cast.
 - `INTEGERIZER_DRAW` (`off` default, `pareto` or `gumbel`): seeded order sampling with random keys that replace `ln(residual)` in the objective of both OR-Tools integerizers and in the rounding after them; `off` keeps the upstream objective; not available with `USE_CVXPY: true`. The inclusion statements in `populationsim/integerizing/draw.py` hold for the single (seed-level) integerizer. The simultaneous integerizer keeps upstream's parent term (the log of the row's residual summed over the sub-zones), so they do not carry over unchanged there. With controlled rounding the draw decides the start table of the search (see below).

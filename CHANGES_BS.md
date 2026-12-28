@@ -2,6 +2,12 @@
 
 Base: upstream tag `v0.10.0`. Every new setting defaults to upstream behaviour.
 
+## 0.10.0+bs.4
+
+- Add `INTEGERIZER_ENFORCE_HOUSEHOLD_MARGINS` (default `false`) for controlled rounding with integer parent weights. At the last level, keep every cell total and each selected parent row count. Repair overfull allocations within the permitted links or fail if the counts cannot be met.
+- Check stored weights against their original geography and counts at expansion and across parallel workers. Record the repairs in `household_margins.csv` when path recording is enabled.
+- Use the reference NumPy calculation path for the exact household assignment tests in CI. Runtime settings are unchanged.
+
 ## 0.10.0+bs.3
 
 - `FAST_PATHS`: the household expansion (`expand_households`, `GROUP_BY_INCIDENCE_SIGNATURE`) now takes all draws in one batch (`draw_household_ids`) from the same random numbers in the same order as upstream's per-row `choice`, so the table and the generator state are unchanged; two failure paths differ: invalid weights (not finite, negative, sum 0) give a `ValueError` naming the group (upstream fails inside `RandomState.choice`), and with float32 weights on a large group upstream raises "probabilities do not sum to 1" while the fast draw returns a population (on and off differ there); it replaces the lists-for-used-groups build of `0.10.0+bs.2`, which is removed.
